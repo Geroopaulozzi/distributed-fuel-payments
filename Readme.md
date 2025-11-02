@@ -6,7 +6,7 @@ FIUBA – 2° Cuatrimestre 2025
 |---------------------|------|
 | Tania Friedenberger | 108823 |
 | Gerónimo Paulozzi   | 102340|
-| -                   |   -|
+| josefina Marianelli Keichian                   |   106791|
 | -                   |   -|
 
 ---
