@@ -46,14 +46,13 @@ El **gateway** actúa como **router inteligente y actor supervisor**: recibe men
 ### Diseño
 ![alt text](images/diseño_general.png)
 
-| Actor                             | Descripción general                                                       | Tipo de proceso  |
-|-----------------------------------| ------------------------------------------------------------------------- | ---------------- |
-| **Vehículo**                      | Representa un vehículo con una tarjeta YPF Ruta asociada.                 | Cliente          |
-| **Estación**                      | Administra múltiples surtidores y registra las ventas locales.            | Servidor         |
-| **Surtidor**                      | Actor interno de la estación que procesa una carga de combustible.        | Subproceso       |
-| **Gateway**                       | Punto de entrada y salida de mensajes externos.                           | Intermediario    |
-| **Microservicio de Concurrencia** | Gestiona transacciones y exclusiones mutuas para actualización de saldos. | Servidor crítico |
-| **Shard regional**                | Servidor persistente que mantiene el estado de cuenta de cada empresa.    | Nodo de datos    |
+| Actor                             | Descripción general                                                       |
+|-----------------------------------| ------------------------------------------------------------------------- |
+| **Vehículo**                      | Representa un vehículo con una tarjeta YPF Ruta asociada.                 |
+| **Estación**                      | Administra múltiples surtidores y registra las ventas locales.            |
+| **Surtidor**                      | Actor interno de la estación que procesa una carga de combustible.        |
+| **Gateway**                       | Punto de entrada y salida de mensajes externos.Gestiona transacciones y exclusiones mutuas para actualización de saldos.                           | 
+| **Shard regional**                | Servidor persistente que mantiene el estado de cuenta de cada empresa.    | 
 
 ---
 
@@ -108,7 +107,9 @@ struct Estacion {
 ## Casos de Interés
 
 **Corte de conexión:** cambia estado a Offline y comienza a almacenar ventas localmente.
+
 **Reconexión:** ejecuta SincronizarVentas, enviando batch al Gateway.
+
 **Actualización de límites:** al recibir nuevos semáforos del Gateway, actualiza su tabla local.
 
 ---
@@ -158,7 +159,7 @@ struct Surtidor {
 ## Gateway
 
 ### Finalidad General
-El **Gateway** es el **punto único de entrada** para todas las comunicaciones:
+El **Gateway** es el **punto único de entrada** al servidor:
 - Recibe peticiones de **empresas** (consultas, modificación de límites, saldos).
 - Recibe y enruta **ventas registradas por estaciones**.
 - Gestiona colas de ventas offline.
@@ -176,13 +177,13 @@ struct Gateway {
 ```
 ### Mensajes Recibidos
 
-| Mensaje             | Payload                                       | Acción                                                         | 
-| ------------------- |-----------------------------------------------| -------------------------------------------------------------- | 
-| `VentaOnline`       | `{ tarjeta_id, monto, estación_id }`          | Reenvía al shard correspondiente                               | 
-| `VentaOfflineBatch` | `{ estación_id, ventas: Vec<VentaPendiente> }` | Encola ventas y las reenvía cuando el shard confirma reconexión | 
-| `ConsultaSaldo`     | `{ empresa_id,tarjeta_id }`                   | Solicita al shard el saldo actualizado |
-| `CambioLimite`      | `{ empresa_id, nuevo_limite }`                | Actualiza en el shard y fuerza recalculo de semáforos          | 
-| `HeartbeatShard`    | `{ region, estado }`                          | Actualiza estado de shard                                      |
+|Origen| Mensaje             | Payload                                  | Acción                                                         | 
+|-------| ------------------- |-----------------------------------------------| -------------------------------------------------------------- | 
+| ss| `VentaOnline`       | `{ tarjeta_id, monto, estación_id }`          | Reenvía al shard correspondiente                               | 
+| ss| `VentaOfflineBatch` | `{ estación_id, ventas: Vec<VentaPendiente> }` | Encola ventas y las reenvía cuando el shard confirma reconexión | 
+| ss| `ConsultaSaldo`     | `{ empresa_id,tarjeta_id }`                   | Solicita al shard el saldo actualizado |
+|ss | `CambioLimite`      | `{ empresa_id, nuevo_limite }`                | Actualiza en el shard y fuerza recalculo de semáforos          | 
+| sss| `HeartbeatShard`    | `{ region, estado }`                          | Actualiza estado de shard                                      |
 
 ### Mensajes Enviados
 
@@ -202,8 +203,6 @@ Cada shard representa la lógica de negocio regional:
 - Almacena empresas, tarjetas y estaciones locales.
 - Evalúa ventas, límites y saldos.
 - Mantiene un sistema de semáforos para tarjetas y empresas.
-- Sincroniza su estado con sus réplicas mediante commit de dos fases.
-- Comunica cambios de estado al gateway backup (emisivo por eventos).
 
 ```rust
 struct Shard {
