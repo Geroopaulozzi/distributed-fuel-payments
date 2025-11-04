@@ -33,7 +33,7 @@ El sistema está dividido en **tres grandes componentes**:
 1. **Gateway**: punto único de entrada para empresas y estaciones.
 2. **Shards regionales**: unidades de procesamiento por región.
 3. **Estaciones de servicio**: terminales ligeras que pueden operar online/offline.
-4. **Empresas/clientes/tarjetas**: **TODO**
+4. **Empresas/clientes/tarjetas**: entidades referenciales que agrupan flotas y tarjetas; sirven como clave de enrutamiento al shard y delegan saldos/límites al shard.
 
 Cada **shard** representa una **región geográfica** e incluye:
 - Un **nodo líder**.
@@ -56,7 +56,90 @@ El **gateway** actúa como **router inteligente y actor supervisor**: recibe men
 | **Shard regional**                | Servidor persistente que mantiene el estado de cuenta de cada empresa.    | Nodo de datos    |
 
 ---
+## Empresas/Clientes
 
+### Descripción
+Entidad que representa la cuenta corporativa. Agrupa tarjetas y referencia estaciones. No guarda saldos operativos por sí misma; los saldos, límites y semáforos los administra el shard regional. La Empresa contiene metadata y políticas que el Gateway y los Shards usan para enrutar, auditar y aplicar reglas de autorización.
+
+### Estado Interno (pseudocódigo)
+```rust
+struct Empresa {
+    id: EmpresaId,
+    tarjetas: Vec<TarjetaId>,
+    estaciones: Vec<EstacionId>,
+}
+```
+
+### Campos (explicación)
+- id: identificador único de la empresa (clave para enrutar a shard).
+- tarjetas: lista de identificadores de tarjetas pertenecientes a la empresa.
+- estaciones: lista de estaciones autorizadas o vinculadas para facturación/reportes.
+
+### Mensajes recibidos
+| Mensaje            | Payload                            | Acción / propósito                                    |
+| ------------------ | ---------------------------------- | ----------------------------------------------------- |
+| ConsultaTarjetas   | { empresa_id }                     | Devuelve lista de tarjetas asociadas (estado/metadata).|
+| ConsultaEstaciones | { empresa_id }                     | Devuelve estaciones vinculadas y permisos.            |
+| CambioLimite       | { empresa_id, nuevo_limite }       | Solicita al shard actualización de límites globales; genera evento de auditoría. |
+
+### Mensajes enviados
+| Destino  | Mensaje       | Descripción                                     |
+| -------- | ------------- | ----------------------------------------------- |
+| Gateway  | InfoEmpresa   | Envía datos básicos de la empresa (tarjetas, estaciones, estado). |
+| Tarjeta  | Notificación  | Notifica cambios relevantes que afecten operación (p. ej. bloqueo). |
+
+### Comportamiento y reglas clave
+- La Empresa actúa como entidad referencial: no ejecuta validaciones de saldo en sitio; esas las realiza el Shard.
+- Cambios administrativos (p. ej. CambioLimite, Suspensión) se propagan vía Gateway al Shard correspondiente y deben registrarse en auditoría antes de aplicarse.
+- La empresa define políticas que el Shard puede traducir a límites por tarjeta (ej. límite mensual por empresa → límites por tarjeta).
+- Identificador de empresa determina shard objetivo (region_preferida o hashing por empresa_id). Si el shard preferido está caído, el Gateway aplica fallback seguro.
+
+---
+
+## Tarjetas
+
+### Descripción
+Medio de pago individual asociado a una empresa y opcionalmente a un vehículo. La Tarjeta es la unidad operativa para autorizaciones de carga: contiene identificador y pertenencia. La lógica de autorización (online/offline), límites y cambios de estado la aplican el Gateway y los Shards; la tarjeta mantiene información referencial y estado operativo local en estaciones (semaforos).
+
+### Estado Interno (pseudocódigo)
+```rust
+struct Tarjeta {
+    id: TarjetaId,
+    empresa_id: EmpresaId,
+}
+```
+
+### Campos (explicación)
+- id: identificador único de la tarjeta (clave en transacciones).
+- empresa_id: referencia a la Empresa propietaria → usado para enrutar y aplicar políticas de límites.
+
+### Mensajes recibidos
+| Mensaje         | Payload                                   | Acción                                           |
+| --------------- | ----------------------------------------- | ------------------------------------------------ |
+| SolicitudCarga  | { tarjeta_id, monto, estacion_id }        | Inicia autorización: si estación online → Gateway → Shard; si offline → evaluar semáforo local y límites offline. |
+| Confirmación    | { resultado, detalle }                    | Resultado de la autorización (autorizada/rechazada) con motivo y txn_id cuando aplique. |
+| ActualizarLimite| { tarjeta_id, nuevo_limite }              | Aplicar límite a tarjeta (replicado por shard).  |
+| ActualizarSemaforo | { tarjeta_id, color, versión }          | Actualiza semáforo local y marca último sync.    |
+
+### Mensajes enviados
+| Destino   | Mensaje            | Descripción                                      |
+| --------- | ------------------ | ------------------------------------------------ |
+| Estación  | SolicitudCarga     | Solicitud de inicio de carga desde el vehículo.  |
+| Gateway   | ValidaciónTarjeta  | Petición para validar y reservar saldo en shard. |
+| Auditor   | TransaccionEvent   | Emite registro para trazabilidad de la transacción. |
+
+### Comportamiento y reglas clave
+- Autorización online: Gateway enruta a shard; el shard verifica saldo/limites y usa 2PC con réplicas para decrementar saldo y emitir evento de confirmación.
+- Autorización offline: la estación usa semáforo_local (verde/rojo/amarillo) recibido desde el shard vía Gateway; si semáforo = Verde y monto cumple límites offline → autoriza localmente y encola VentaOffline para sincronizar posteriormente.
+- Semáforos y límites offline deben llevar versión/timestamp para resolución de conflictos al sincronizar.
+- Seguridad: cada SolicitudCarga debe incluir metadatos (surtidor_id, timestamp, HMAC) para evitar replay y pruebas inválidas.
+- Auditoría: cada transacción genera evento con txn_id, tarjeta_id, empresa_id, monto, estado; estos eventos son consumidos por componentes de facturación y auditoría.
+
+### Casos de borde manejados
+- tarjeta sin sincronización reciente: aplicar límites conservadores hasta recibir semáforo actualizado.
+- tarjeta bloqueada o empresa suspendida: denegar y propagar evento de seguridad.
+- ventas offline exceden límites al sincronizar: shard aplica reconciliación y puede generar ajustes/controversias (eventos a empresa y auditoría).
+  
 ---
 ## Estacion
 La **Estación** representa una sucursal física donde múltiples surtidores registran cargas de combustible.
