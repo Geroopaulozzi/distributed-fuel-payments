@@ -7,7 +7,7 @@ FIUBA – 2° Cuatrimestre 2025
 | Tania Friedenberger          | 108823|
 | Gerónimo Paulozzi            | 102340|
 | Josefina Marianelli Keichian | 106791|
-| -                            |   -|
+| Marcos García Neira          | 110363|
 
 ---
 
@@ -56,6 +56,102 @@ El **gateway** actúa como **router inteligente y actor supervisor**: recibe men
 | **Shard regional**                | Servidor persistente que mantiene el estado de cuenta de cada empresa.    | Nodo de datos    |
 
 ---
+
+---
+## Estacion
+La **Estación** representa una sucursal física donde múltiples surtidores registran cargas de combustible.
+Actúa como servidor local que coordina a los surtidores y se comunica con el Gateway para validar operaciones.
+
+Su función principal es garantizar que cada carga sea válida según el saldo y límites del vehículo o empresa, pudiendo operar incluso en modo offline cuando pierde conectividad.
+
+Cuando está online, consulta al Gateway en tiempo real.
+Cuando está offline, utiliza semaforización local (verde/rojo) para decidir si autoriza una venta.
+
+Además, mantiene un buffer de ventas pendientes que se sincroniza automáticamente al reconectarse.
+
+### Estado Interno (pseudocódigo)
+```rust
+struct Estacion {
+    id: EstacionId,
+    surtidores: Vec<Addr<Surtidor>>,
+    conexion_gateway: Option<Addr<Gateway>>,
+    semaforos: HashMap<TarjetaId, Color>, // Verde/Rojo local
+    buffer_offline: Vec<VentaPendiente>,
+    estado_conexion: Conexion, // Online / Offline
+}
+```
+### Mensajes Recibidos
+| Mensaje                  | Payload                                    | Acción                                                                   |
+| ------------------------ | ------------------------------------------ | ------------------------------------------------------------------------ |
+| `AutoEnCola`             | `{ surtidor_id, tarjeta_id }`              | Asigna el vehiculo a un surtidor y encola el pedido.                             |
+| `CargaCompleta`          | `{ surtidor_id, venta: Venta }`            | Si online, envía `VentaOnline` al Gateway. Si offline, guarda en buffer. |
+| `HeartbeatGateway`       | `{ estado: Conexion }`                     | Actualiza estado de conexión (online/offline).                           |
+| `ActualizaciónSemáforos` | `{ semaforos: HashMap<TarjetaId, Color> }` | Reemplaza tabla local de semáforos.                                      |
+| `SincronizarVentas`      | `{}`                                       | Envia `VentaOfflineBatch` al Gateway con el contenido del buffer.        |
+
+### Mensajes Enviados
+| Destino  | Mensaje             | Descripción                                               |
+| -------- | ------------------- | --------------------------------------------------------- |
+| Surtidor | `IniciarCarga`      | Indica al surtidor que puede despachar combustible.       |
+| Gateway  | `VentaOnline`       | Reporta una venta con datos de tarjeta, monto y surtidor. |
+| Gateway  | `VentaOfflineBatch` | Envía las ventas pendientes al restablecer conexión.      |
+| tarjeta  | `CargaRechazada`    | Indica que la tarjeta o empresa está en rojo.             |
+| surtidor | `DenegarCarga`      | Retira el vehiculo del surtidor.                          |
+  
+## Logica de autorización
+
+| Estado conexión | Acción de la estación                                             |
+| --------------- | ----------------------------------------------------------------- |
+| **Online**      | Consulta saldo y límite al Gateway. Si hay saldo, autoriza carga. |
+| **Offline**     | Usa semáforo local. Si verde → autoriza; si rojo → deniega.       |
+
+## Casos de Interés
+
+**Corte de conexión:** cambia estado a Offline y comienza a almacenar ventas localmente.
+**Reconexión:** ejecuta SincronizarVentas, enviando batch al Gateway.
+**Actualización de límites:** al recibir nuevos semáforos del Gateway, actualiza su tabla local.
+
+---
+## Surtidor
+El **Surtidor** es un actor interno dentro de la estación encargado de gestionar una cola de vehículos y procesar las cargas de combustible.
+Cada surtidor es independiente y se comunica únicamente con la estación, informando cambios de estado.
+
+Su comportamiento es reactivo: atiende vehículos en orden de llegada y notifica a la estación cuando una carga termina o cuando hay un nuevo vehículo esperando.
+
+### Estado Interno (pseudocódigo)
+```rust
+struct Surtidor {
+    id: SurtidorId,
+    cola_espera: Vec<TarjetaId>,
+    cola_terminados: Vec<Venta>,
+    ocupado: bool,
+    estacion: Addr<Estacion>,
+}
+```
+### Mensajes Recibidos
+
+| Mensaje         | Payload                 | Acción                                                            |
+| --------------- | ----------------------- | ----------------------------------------------------------------- |
+| `NuevoVehiculo` | `{ tarjeta_id }`        | Encola el vehículo y notifica a la estación (`AutoEnCola`).       |
+| `IniciarCarga`  | `{ tarjeta_id, monto }` | Simula la carga, la marca como completa, y envía `CargaCompleta`. |
+| `DenegarCarga`  | `{ tarjeta_id }`        | Retira el vehículo y notifica rechazo a la estación.              |
+
+
+### Mensajes Enviados
+
+| Destino  | Mensaje         | Descripción                                   |
+| -------- | --------------- | --------------------------------------------- |
+| Estación | `AutoEnCola`    | Notifica que hay un vehículo esperando.       |
+| Estación | `CargaCompleta` | Informa que una carga finalizó correctamente. |
+
+## Flujo de Trabajo
+
+1- Llega un vehículo → La estación valida la carga (según conexión y límites).
+2- Si se autoriza, se encola en un surtidor.
+3- El surtidor notifica a la estación (AutoEnCola).
+4- La estación envía IniciarCarga.
+5- El surtidor procesa la carga (bloqueo simulado) y responde con CargaCompleta.
+6- Si se deniega, la estación envía DenegarCarga.
 
 ---
 
