@@ -338,13 +338,13 @@ struct Shard {
 ```
 
 ```rust
-struct Tarjeta_info {
+struct TarjetaInfo {
     saldo: u64,
     limites: u64,
     semaforos:Color}
 ```
 ```rust
-struct Empresa_info {
+struct EmpresaInfo {
     saldo: u64,
     limites: u64,
     semaforos:Color}
@@ -388,6 +388,8 @@ struct Empresa_info {
 - Se libera el lock y el Gateway responde `VentaAutorizada` / `VentaRechazada`. Si cambian semáforos locales, el shard emite eventos que el Gateway propaga.
 
 
+![alt text](images/diagrama_secuencia_online.png)
+
 ### Venta Offline
 
 - La estación opera con copias locales de los semáforos por tarjeta y empresa.
@@ -397,6 +399,8 @@ struct Empresa_info {
 - El shard procesa las ventas pendientes, actualiza saldos, recalcula límites y envía los nuevos semáforos.
 - El Gateway confirma la sincronización a la estación.
 - Este diseño cumple la propiedad de Liveness, ya que las ventas offline son eventualmente procesadas al restablecer conexión.
+
+![alt text](images/diagrama_secuencia_offline.png)
 
 ## Backup y Actualización de Semáforos
 
