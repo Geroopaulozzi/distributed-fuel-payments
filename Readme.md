@@ -34,13 +34,29 @@ El sistema está dividido en **tres grandes componentes**:
 3. **Estaciones de servicio**: terminales ligeras que pueden operar online/offline.
 4. **Empresas/clientes/tarjetas**: entidades referenciales que agrupan flotas y tarjetas; sirven como clave de enrutamiento al shard y delegan saldos/límites al shard.
 
-Cada **shard** representa una **región geográfica** e incluye:
-- Un **nodo líder**.
-- Dos **réplicas** sincronizadas con el líder.
-- La **lista de estaciones** asociadas a la región.
-- Las **empresas y tarjetas** correspondientes.
+Cada **shard** es **único por región** y mantiene **dos espacios de datos**:
 
-El **gateway** actúa como **router inteligente y actor supervisor**: recibe mensajes, valida autenticaciones y los distribuye hacia el shard correcto.
+- **Espacio Regional (Tarjetas/Estaciones):**
+  - Contiene **tarjetas/vehículos** y **estaciones** **de esa región**.
+  - Mantiene **saldos/límites por tarjeta** y **semáforo de tarjetas**.
+
+- **Espacio Global Particionado (Empresas):**
+  - Cada shard aloja **una partición de empresas** (determinada por un particionador por `empresa_id`, p. ej. *consistent hashing* o `hash(empresa_id) % N`).
+  - Esas **empresas NO están ligadas** a la región del shard; se distribuyen según la función de partición para balancear carga.
+  - Mantiene **saldos/límites agregados de empresa** y **semáforo de empresas**.
+
+Todos los shards implementan:
+- **Exclusión mutua distribuida por clave** (`tarjeta_id` y `empresa_id`) para lecturas/escrituras críticas.
+- **Commit distribuido (2PC)** ejecutado durante el **proceso de facturación**, no en cada transacción individual.  
+  El Gateway coordina el 2PC entre los shards **solo** cuando se requiere consolidar o reconciliar información que involucra **múltiples shards** (por ejemplo, aplicar los lotes de ventas de tarjetas regionales sobre los saldos globales de empresas que residen en otros shards).  
+  Este enfoque reduce la latencia en tiempo real y asegura **consistencia global eventual** al cierre del período contable.
+
+El **Gateway**:
+- Resuelve el shard **regional** por `tarjeta_id`.
+- Resuelve el **owner de empresa** por `empresa_id` usando el **particionador global**.
+- Coordina **locks distribuidos** y **2PC** si la operación involucra múltiples shards.
+
+
 
 ### Diseño
 ![alt text](images/diseño_general.png)
@@ -50,34 +66,31 @@ El **gateway** actúa como **router inteligente y actor supervisor**: recibe men
 | **Vehículo**                      | Representa un vehículo con una tarjeta YPF Ruta asociada.                 |
 | **Estación**                      | Administra múltiples surtidores y registra las ventas locales.            |
 | **Surtidor**                      | Actor interno de la estación que procesa una carga de combustible.        |
-| **Gateway**                       | Punto de entrada y salida de mensajes externos.Gestiona transacciones y exclusiones mutuas para actualización de saldos.                           | 
-| **Shard regional**                | Servidor persistente que mantiene el estado de cuenta de cada empresa.    | 
+| **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
+| **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
 
 ---
 ## Empresas/Clientes
 
 ### Descripción
-Entidad que representa la cuenta corporativa. Agrupa tarjetas y referencia estaciones. No guarda saldos operativos por sí misma; los saldos, límites y semáforos los administra el shard regional. La Empresa contiene metadata y políticas que el Gateway y los Shards usan para enrutar, auditar y aplicar reglas de autorización.
+Entidad que representa la cuenta corporativa. Agrupa tarjetas. No guarda saldos operativos por sí misma; los saldos, límites y semáforos los administra el shard regional. La Empresa contiene metadata y políticas que el Gateway y los Shards usan para enrutar, auditar y aplicar reglas de autorización.
 
 ### Estado Interno (pseudocódigo)
 ```rust
 struct Empresa {
     id: EmpresaId,
     tarjetas: Vec<TarjetaId>,
-    estaciones: Vec<EstacionId>,
 }
 ```
 
 ### Campos (explicación)
 - id: identificador único de la empresa (clave para enrutar a shard).
 - tarjetas: lista de identificadores de tarjetas pertenecientes a la empresa.
-- estaciones: lista de estaciones autorizadas o vinculadas para facturación/reportes.
 
 ### Mensajes recibidos
 | Mensaje            | Payload                            | Acción / propósito                                    |
 | ------------------ | ---------------------------------- | ----------------------------------------------------- |
 | ConsultaTarjetas   | { empresa_id }                     | Devuelve lista de tarjetas asociadas (estado/metadata).|
-| ConsultaEstaciones | { empresa_id }                     | Devuelve estaciones vinculadas y permisos.            |
 | CambioLimite       | { empresa_id, nuevo_limite }       | Solicita al shard actualización de límites globales; genera evento de auditoría. |
 
 ### Mensajes enviados
@@ -89,7 +102,6 @@ struct Empresa {
 ### Comportamiento y reglas clave
 - La Empresa actúa como entidad referencial: no ejecuta validaciones de saldo en sitio; esas las realiza el Shard.
 - Cambios administrativos (p. ej. CambioLimite, Suspensión) se propagan vía Gateway al Shard correspondiente y deben registrarse en auditoría antes de aplicarse.
-- La empresa define políticas que el Shard puede traducir a límites por tarjeta (ej. límite mensual por empresa → límites por tarjeta).
 - Identificador de empresa determina shard objetivo (region_preferida o hashing por empresa_id). Si el shard preferido está caído, el Gateway aplica fallback seguro.
 
 ---
@@ -97,7 +109,7 @@ struct Empresa {
 ## Tarjetas
 
 ### Descripción
-Medio de pago individual asociado a una empresa y opcionalmente a un vehículo. La Tarjeta es la unidad operativa para autorizaciones de carga: contiene identificador y pertenencia. La lógica de autorización (online/offline), límites y cambios de estado la aplican el Gateway y los Shards; la tarjeta mantiene información referencial y estado operativo local en estaciones (semaforos).
+Medio de pago individual asociado a una empresa. La Tarjeta es la unidad operativa para autorizaciones de carga: contiene identificador y pertenencia. La lógica de autorización (online/offline), límites y cambios de estado la aplican el Gateway y los Shards; la tarjeta mantiene información referencial y estado operativo local en estaciones (semaforos).
 
 ### Estado Interno (pseudocódigo)
 ```rust
@@ -124,19 +136,17 @@ struct Tarjeta {
 | --------- | ------------------ | ------------------------------------------------ |
 | Estación  | SolicitudCarga     | Solicitud de inicio de carga desde el vehículo.  |
 | Gateway   | ValidaciónTarjeta  | Petición para validar y reservar saldo en shard. |
-| Auditor   | TransaccionEvent   | Emite registro para trazabilidad de la transacción. |
 
 ### Comportamiento y reglas clave
 - Autorización online: Gateway enruta a shard; el shard verifica saldo/limites y usa 2PC con réplicas para decrementar saldo y emitir evento de confirmación.
 - Autorización offline: la estación usa semáforo_local (verde/rojo/amarillo) recibido desde el shard vía Gateway; si semáforo = Verde y monto cumple límites offline → autoriza localmente y encola VentaOffline para sincronizar posteriormente.
 - Semáforos y límites offline deben llevar versión/timestamp para resolución de conflictos al sincronizar.
-- Seguridad: cada SolicitudCarga debe incluir metadatos (surtidor_id, timestamp, HMAC) para evitar replay y pruebas inválidas.
-- Auditoría: cada transacción genera evento con txn_id, tarjeta_id, empresa_id, monto, estado; estos eventos son consumidos por componentes de facturación y auditoría.
+- Seguridad: cada SolicitudCarga debe incluir metadatos (surtidor_id, timestamp) para evitar replay y pruebas inválidas.
 
 ### Casos de borde manejados
 - tarjeta sin sincronización reciente: aplicar límites conservadores hasta recibir semáforo actualizado.
 - tarjeta bloqueada o empresa suspendida: denegar y propagar evento de seguridad.
-- ventas offline exceden límites al sincronizar: shard aplica reconciliación y puede generar ajustes/controversias (eventos a empresa y auditoría).
+- ventas offline exceden límites al sincronizar: shard aplica reconciliación y puede generar ajustes/controversias (eventos a empresa).
   
 ---
 ## Estacion
@@ -247,15 +257,19 @@ El **Gateway** es el **punto único de entrada** al servidor:
 - Gestiona colas de ventas offline.
 - Determina el **shard responsable** según el identificador de empresa/tarjeta.
 - Actúa como **coordinador** en operaciones que requieren consenso.
+- **Resolución de destinos**: `tarjeta_id` → shard **regional**; `empresa_id` → shard **owner** según `particionador_empresas`.
+- **Coordinador de facturación**: inicia y coordina **2PC** al cierre del período para consolidar lotes entre shards.
+- **Lock Manager**: concede y libera **locks distribuidos** (lectura/escritura) por clave (`tarjeta_id` / `empresa_id`).
+
 
 ### Estado Interno (pseudocódigo)
 ```rust
 struct Gateway {
-    tabla_shards: HashMap<Region, Addr<Shard>>,
-    tabla_empresas: HashMap<EmpresaId, Vec<Region>>,
+    tabla_shards: HashMap<Region, Addr<Shard>>,   // un shard por región
     autenticaciones: HashMap<Id, Clave>,
     buffer_offline: Vec<VentaPendiente>,
 }
+
 ```
 ### Mensajes Recibidos
 
@@ -277,66 +291,92 @@ struct Gateway {
 | Estación | `ActualizaciónSemáforos`             | Cambia estados verde/rojo en offline |
 ---
 
-## Shards Regionales
+## Shards Regionales/Empresas
 ### Finalidad General
 
-Cada shard representa la lógica de negocio regional:
+Cada shard es **único por región** y mantiene dos espacios de datos:
 
-- Almacena empresas, tarjetas y estaciones locales.
-- Evalúa ventas, límites y saldos.
-- Mantiene un sistema de semáforos para tarjetas y empresas.
+- **Espacio Regional (Tarjetas/Estaciones):** tarjetas/vehículos y estaciones de la región; saldos/límites por tarjeta y semáforo de tarjetas.
+- **Espacio Global Particionado (Empresas):** una **partición** de empresas (según particionador por `empresa_id`, no ligada a la región); saldos/límites agregados y semáforo de empresas.
+
+
 
 ```rust
 struct Shard {
+    // Identidad regional del shard
     region: String,
-    lider: bool,
-    saldo_empresas: HashMap<EmpresaId, u64>,
-    saldo_tarjetas: HashMap<TarjetaId, u64>,
-    limites_empresas: HashMap<EmpresaId, u64>,
-    limites_tarjetas: HashMap<TarjetaId, u64>,
-    semaforos: HashMap<Id, Color>,
-    replicas: Vec<Addr<ShardReplica>>,
-    buffer_pendiente: Vec<VentaPendiente>,
+
+    // Espacio Regional: tarjetas/estaciones de esta región
+    estaciones_region: Vec<EstacionId>,
+    tarjetas:   HashMap<Tarjeta, Addr<Tarjeta_info>>,
+    buffer_pendiente: Vec<VentaPendiente>, // ventas pendientes de facturar
+
+    // Espacio Global Particionado: empresas "owner" de este shard
+    empresas:      HashMap<Empresa, Addr<Empresa_info>>,
+
 }
+
+
+```
+
+```rust
+struct Tarjeta_info {
+    saldo: u64,
+    limites: u64,
+    semaforos:Color
+}
+
+
+```
+```rust
+struct Empresa_info {
+    saldo: u64,
+    limites: u64,
+    semaforos:Color
+}
+
+
 ```
 ### Mensajes Recibidos
 
-| Mensaje            | Payload                           | Acción                                                   |
-| ------------------ | --------------------------------- | -------------------------------------------------------- |
-| `ProcesarVenta`    | `{ tarjeta_id, monto }`           | Verifica saldo y aplica commit de dos fases con réplicas |
-| `ActualizarLimite` | `{ empresa_id, nuevo_limite }`    | Cambia el límite, recalcula semáforos                    |
-| `ReplicaSync`      | `{ ventas, límites, saldos }`     | Replica estado desde el líder                            |
-| `VentaOffline`     | `{ ventas: Vec<VentaPendiente> }` | Procesa y actualiza los saldos correspondientes          |
-| `HeartbeatLider`   | `{ nodo_id }`                     | Permite detectar fallas del líder actual                 |
+| Mensaje                    | Payload                                | Acción                                                                                           |
+|----------------------------|-----------------------------------------|--------------------------------------------------------------------------------------------------|
+| `ProcesarVenta`            | `{ tarjeta_id, empresa_id, monto }`     | Lock **exclusivo** por `tarjeta_id`; registra venta como **pendiente**. Si el owner de `empresa_id` es local, actualiza agregado; si es otro shard, ese ajuste se consolida luego en **facturación (2PC)**. |
+| `ActualizarLimiteTarjeta`  | `{ tarjeta_id, nuevo_limite }`          | Lock exclusivo por `tarjeta_id`; actualiza límite y semáforo de tarjeta.                         |
+| `ActualizarLimiteEmpresa`  | `{ empresa_id, nuevo_limite }`          | Si el shard es **owner** de `empresa_id`, lock exclusivo y aplica; si impacta tarjetas en otras regiones, la propagación se consolida en **facturación (2PC)**. |
+| `VentaOffline`             | `{ ventas: Vec<VentaPendiente> }`       | Procesa batch; locks por `tarjeta_id`; quedan **pendientes** hasta facturación.                  |
+| `2PC_Prepare`              | `{ op_id, lote }`                       | Durante **facturación**: valida y **pre-aplica** lote con locks; responde READY/ABORT.           |
+| `2PC_Commit`               | `{ op_id }`                             | Consolida lote preparado.                                                                         |
+| `2PC_Rollback`             | `{ op_id }`                             | Revierte lote preparado.                                                                          |
+       |
 
 
-### Mecanismo de Elección de Líder
 
-Se utiliza el algoritmo Bully:
-- Cada nodo del shard tiene un identificador único.
-- Al detectar la caída del líder, el nodo con ID mayor inicia la elección.
-- Envía mensajes ELECTION a los de ID superior.
-- Si no recibe respuesta, se autoproclama líder y anuncia con COORDINATOR.
+### Coordinación y Consistencia
 
-### Replicación y Consistencia
+- **Locks distribuidos por clave**:
+  - Lecturas críticas (saldo/límite para autorizar) → lock **compartido (R)**.
+  - Actualizaciones (débitos, cambios de límite, cierres de lote) → lock **exclusivo (W)**.
 
-El líder aplica un commit de dos fases para sincronizar con sus réplicas:
+- **2PC ejecutado en Facturación**:
+  - Las ventas individuales se registran localmente como **pendientes**.
+  - En **facturación**, el Gateway coordina **2PC** entre shards cuando la consolidación involucra **múltiples owners** (tarjetas regionales + empresa en otro shard).
+  - Flujo: `Prepare` (locks y validación de lote) → `Commit` (consolidación) o `Rollback`.
 
-- Prepare: el líder envía el intento de actualización.
+- **Degradación sin réplicas**:
+  - Si un shard está caído, no se conceden locks para sus claves; operaciones online se **rechazan de forma segura**. Estaciones operan **offline** y sincronizan al volver.
 
-- Commit: si todas las réplicas responden READY, el líder confirma y replica los cambios.
-
-Esto garantiza consistencia fuerte en cada shard. En caso de pérdida del líder, el nuevo líder replica el estado más reciente disponible.
 
 ---
 
 ## Venta Online vs Offline
 ### Venta Online
-- La estación envía VentaOnline al Gateway (TCP).
-- El Gateway verifica la validez HMAC y determina el shard.
-- El shard líder verifica el saldo y realiza commit distribuido con sus réplicas.
-- El Gateway responde con VentaAutorizada o VentaRechazada.
-- Si la venta impacta el saldo total o límites, el shard recalcula semáforos y emite actualizaciones event-driven.
+- La estación envía `VentaOnline` al Gateway.
+- El Gateway resuelve shard **regional** por `tarjeta_id` y **owner** de `empresa_id` (solo para referencia).
+- El shard regional toma **lock exclusivo** por `tarjeta_id`, verifica saldo/límite y registra la venta como **pendiente de facturación**.
+- **No** se ejecuta 2PC en tiempo real. La consolidación con el agregado de empresa (si el owner está en otro shard) se hace en el **ciclo de facturación** mediante **2PC**.
+- Se libera el lock y el Gateway responde `VentaAutorizada` / `VentaRechazada`. Si cambian semáforos locales, el shard emite eventos que el Gateway propaga.
+
 
 ### Venta Offline
 
@@ -358,22 +398,7 @@ Esto garantiza consistencia fuerte en cada shard. En caso de pérdida del líder
 
 ---
 
-## Casos de Interés
-### Estación desconectada
 
-- El sistema local usa semáforos (verde/rojo) para permitir o denegar ventas.
-- Al reconectarse, reenvía ventas pendientes al Gateway, que las aplica al shard correspondiente.
 
-### Caída del líder de shard
-
-- Réplicas detectan ausencia de HeartbeatLider.
-- Se ejecuta el algoritmo Bully para elegir un nuevo líder.
-- El nuevo líder recupera estado y reanuda la replicación.
-
-### Cambio de límites por empresa
-
-- El Gateway recibe el cambio y lo reenvía al shard correspondiente.
-- El shard actualiza límites y recalcula semáforos.
-- Si hay cambios de color, emite evento al Gateway backup, que notifica a las estaciones.
 
 ---
