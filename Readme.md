@@ -83,6 +83,8 @@ El **Gateway**:
 
 ### Diseño
 ![alt text](images/diseño_general.png)
+---
+![alt text](images/diseño_UML_general.png)
 
 | Actor                             | Descripción general                                                       |
 |-----------------------------------| ------------------------------------------------------------------------- |
