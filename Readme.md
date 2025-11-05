@@ -313,7 +313,6 @@ struct Gateway {
 ---
 
 ## Shards Regionales/Empresas
-## Shards Regionales/Empresas
 ### Finalidad General
 
 Cada shard es **único por región** y mantiene dos espacios de datos:
