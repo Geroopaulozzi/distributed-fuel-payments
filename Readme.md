@@ -91,8 +91,6 @@ El **Gateway**:
 | **Surtidor**                      | Actor interno de la estación que procesa una carga de combustible.        |
 | **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
 | **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
-| **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
-
 
 ---
 ## Empresas/Clientes
