@@ -57,6 +57,29 @@ El **Gateway**:
 - Coordina **locks distribuidos** y **2PC** si la operación involucra múltiples shards.
 
 
+Cada **shard** es **único por región** y mantiene **dos espacios de datos**:
+
+- **Espacio Regional (Tarjetas/Estaciones):**
+  - Contiene **tarjetas/vehículos** y **estaciones** **de esa región**.
+  - Mantiene **saldos/límites por tarjeta** y **semáforo de tarjetas**.
+
+- **Espacio Global Particionado (Empresas):**
+  - Cada shard aloja **una partición de empresas** (determinada por un particionador por `empresa_id`, p. ej. *consistent hashing* o `hash(empresa_id) % N`).
+  - Esas **empresas NO están ligadas** a la región del shard; se distribuyen según la función de partición para balancear carga.
+  - Mantiene **saldos/límites agregados de empresa** y **semáforo de empresas**.
+
+Todos los shards implementan:
+- **Exclusión mutua distribuida por clave** (`tarjeta_id` y `empresa_id`) para lecturas/escrituras críticas.
+- **Commit distribuido (2PC)** ejecutado durante el **proceso de facturación**, no en cada transacción individual.  
+  El Gateway coordina el 2PC entre los shards **solo** cuando se requiere consolidar o reconciliar información que involucra **múltiples shards** (por ejemplo, aplicar los lotes de ventas de tarjetas regionales sobre los saldos globales de empresas que residen en otros shards).  
+  Este enfoque reduce la latencia en tiempo real y asegura **consistencia global eventual** al cierre del período contable.
+
+El **Gateway**:
+- Resuelve el shard **regional** por `tarjeta_id`.
+- Resuelve el **owner de empresa** por `empresa_id` usando el **particionador global**.
+- Coordina **locks distribuidos** y **2PC** si la operación involucra múltiples shards.
+
+
 
 ### Diseño
 ![alt text](images/diseño_general.png)
@@ -68,11 +91,14 @@ El **Gateway**:
 | **Surtidor**                      | Actor interno de la estación que procesa una carga de combustible.        |
 | **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
 | **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
+| **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
+| **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
 
 ---
 ## Empresas/Clientes
 
 ### Descripción
+Entidad que representa la cuenta corporativa. Agrupa tarjetas. No guarda saldos operativos por sí misma; los saldos, límites y semáforos los administra el shard regional. La Empresa contiene metadata y políticas que el Gateway y los Shards usan para enrutar, auditar y aplicar reglas de autorización.
 Entidad que representa la cuenta corporativa. Agrupa tarjetas. No guarda saldos operativos por sí misma; los saldos, límites y semáforos los administra el shard regional. La Empresa contiene metadata y políticas que el Gateway y los Shards usan para enrutar, auditar y aplicar reglas de autorización.
 
 ### Estado Interno (pseudocódigo)
@@ -291,6 +317,7 @@ struct Gateway {
 | Estación | `ActualizaciónSemáforos`             | Cambia estados verde/rojo en offline |
 ---
 
+## Shards Regionales/Empresas
 ## Shards Regionales/Empresas
 ### Finalidad General
 
