@@ -27,12 +27,12 @@ Diseñar e implementar un conjunto de aplicaciones concurrentes y distribuidas e
 ---
 ## Arquitectura General
 
-El sistema está dividido en **tres grandes componentes**:
+El sistema está dividido en:
 
-1. **Gateway**: punto único de entrada para empresas y estaciones.
-2. **Shards regionales**: unidades de procesamiento por región.
-3. **Estaciones de servicio**: terminales ligeras que pueden operar online/offline.
-4. **Empresas/clientes/tarjetas**: entidades referenciales que agrupan flotas y tarjetas; sirven como clave de enrutamiento al shard y delegan saldos/límites al shard.
+- **Gateway**: punto único de entrada para empresas y estaciones.
+- **Shards regionales**: unidades de procesamiento por región.
+- **Estaciones de servicio**: terminales ligeras que pueden operar online/offline.
+- **Empresas/clientes/tarjetas**: entidades referenciales que agrupan flotas y tarjetas; sirven como clave de enrutamiento al shard y delegan saldos/límites al shard.
 
 Cada **shard** es **único por región** y mantiene **dos espacios de datos**:
 
@@ -92,7 +92,7 @@ El **Gateway**:
 | **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
 | **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
 | **Gateway** | Punto de entrada/salida. Autentica, enruta por `tarjeta_id` al shard **regional** y por `empresa_id` al shard **owner** (particionador global). Gestiona **locks distribuidos** y coordina el **2PC** durante **facturación**. |
-| **Shard regional** | Nodo único por región que mantiene (a) **tarjetas/estaciones regionales** y (b) una **partición global de empresas** (por `empresa_id`, no ligada a la región). Aplica **locks por clave** y participa en **2PC** si la facturación cruza shards. |
+
 
 ---
 ## Empresas/Clientes
@@ -141,8 +141,7 @@ Medio de pago individual asociado a una empresa. La Tarjeta es la unidad operati
 ```rust
 struct Tarjeta {
     id: TarjetaId,
-    empresa_id: EmpresaId,
-}
+    empresa_id: EmpresaId,}
 ```
 
 ### Campos (explicación)
@@ -165,7 +164,7 @@ struct Tarjeta {
 
 ### Comportamiento y reglas clave
 - Autorización online: Gateway enruta a shard; el shard verifica saldo/limites y usa 2PC con réplicas para decrementar saldo y emitir evento de confirmación.
-- Autorización offline: la estación usa semáforo_local (verde/rojo/amarillo) recibido desde el shard vía Gateway; si semáforo = Verde y monto cumple límites offline → autoriza localmente y encola VentaOffline para sincronizar posteriormente.
+- Autorización offline: la estación usa semáforo_local (verde/rojo) recibido desde el shard vía Gateway; si semáforo = Verde y monto cumple límites offline → autoriza localmente y encola VentaOffline para sincronizar posteriormente.
 - Semáforos y límites offline deben llevar versión/timestamp para resolución de conflictos al sincronizar.
 - Seguridad: cada SolicitudCarga debe incluir metadatos (surtidor_id, timestamp) para evitar replay y pruebas inválidas.
 
@@ -175,7 +174,7 @@ struct Tarjeta {
 - ventas offline exceden límites al sincronizar: shard aplica reconciliación y puede generar ajustes/controversias (eventos a empresa).
   
 ---
-## Estacion
+## Estación
 La **Estación** representa una sucursal física donde múltiples surtidores registran cargas de combustible.
 Actúa como servidor local que coordina a los surtidores y se comunica con el Gateway para validar operaciones.
 
@@ -293,9 +292,7 @@ El **Gateway** es el **punto único de entrada** al servidor:
 struct Gateway {
     tabla_shards: HashMap<Region, Addr<Shard>>,   // un shard por región
     autenticaciones: HashMap<Id, Clave>,
-    buffer_offline: Vec<VentaPendiente>,
-}
-
+    buffer_offline: Vec<VentaPendiente>,}
 ```
 ### Mensajes Recibidos
 
@@ -339,30 +336,20 @@ struct Shard {
     buffer_pendiente: Vec<VentaPendiente>, // ventas pendientes de facturar
 
     // Espacio Global Particionado: empresas "owner" de este shard
-    empresas:      HashMap<Empresa, Addr<Empresa_info>>,
-
-}
-
-
+    empresas:      HashMap<Empresa, Addr<Empresa_info>>,}
 ```
 
 ```rust
 struct Tarjeta_info {
     saldo: u64,
     limites: u64,
-    semaforos:Color
-}
-
-
+    semaforos:Color}
 ```
 ```rust
 struct Empresa_info {
     saldo: u64,
     limites: u64,
-    semaforos:Color
-}
-
-
+    semaforos:Color}
 ```
 ### Mensajes Recibidos
 
@@ -374,9 +361,7 @@ struct Empresa_info {
 | `VentaOffline`             | `{ ventas: Vec<VentaPendiente> }`       | Procesa batch; locks por `tarjeta_id`; quedan **pendientes** hasta facturación.                  |
 | `2PC_Prepare`              | `{ op_id, lote }`                       | Durante **facturación**: valida y **pre-aplica** lote con locks; responde READY/ABORT.           |
 | `2PC_Commit`               | `{ op_id }`                             | Consolida lote preparado.                                                                         |
-| `2PC_Rollback`             | `{ op_id }`                             | Revierte lote preparado.                                                                          |
-       |
-
+| `2PC_Rollback`             | `{ op_id }`                             | Revierte lote preparado.|
 
 
 ### Coordinación y Consistencia
