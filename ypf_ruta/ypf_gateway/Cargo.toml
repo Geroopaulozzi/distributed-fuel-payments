@@ -1,0 +1,8 @@
+[package]
+name = "ypf_gateway"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+actix = { workspace = true }
+actix-rt = { workspace = true }

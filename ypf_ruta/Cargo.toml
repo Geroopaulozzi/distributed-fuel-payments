@@ -1,6 +1,16 @@
-[package]
-name = "ypf_ruta"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = [
+    "ypf_gateway",
+    "ypf_estacion",
+]
 
-[dependencies]
+resolver = "2"
+
+# Configuración global compartida (opcional pero recomendable)
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[workspace.dependencies]
+actix = "0.13.5"
+actix-rt = "2.9"   # última versión estable
