@@ -2,11 +2,12 @@
 members = [
     "ypf_gateway",
     "ypf_estacion",
+    "empresa",
 ]
 
 resolver = "2"
 
-# Configuración global compartida (opcional pero recomendable)
+# Configuración global compartida 
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
