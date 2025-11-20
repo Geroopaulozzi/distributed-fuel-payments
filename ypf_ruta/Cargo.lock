@@ -102,6 +102,7 @@ dependencies = [
  "serde_json",
  "ypf_estacion",
  "ypf_gateway",
+ "ypf_shard",
 ]
 
 [[package]]
@@ -482,4 +483,16 @@ version = "0.1.0"
 dependencies = [
  "actix",
  "actix-rt",
+]
+
+[[package]]
+name = "ypf_shard"
+version = "0.1.0"
+dependencies = [
+ "actix",
+ "actix-rt",
+ "serde",
+ "serde_json",
+ "ypf_estacion",
+ "ypf_gateway",
 ]
