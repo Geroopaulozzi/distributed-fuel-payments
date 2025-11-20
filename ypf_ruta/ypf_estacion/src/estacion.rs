@@ -7,27 +7,22 @@ use crate::surtidor::{
     VentaAutorizada as SurtVentaAutorizada,
     AutoEnCola as SurtAutoEnCola,
     CargaCompleta as SurtCargaCompleta,
-    Venta as SurtVenta,
-};
-
-use ypf_gateway::gateway_mock::{
-    Gateway,
-    Venta as GwVenta,
-    VentaOnline,
-    VentaOfflineBatch,
+    Venta,
 };
 
 pub type EstacionId = u64;
 pub type SurtidorId = u64;
-pub type TarjetaId  = u64;
+pub type TarjetaId = u64;
 
 #[derive(Clone, Debug)]
-pub enum Conexion { Online, Offline }
+pub enum Conexion {
+    Online,
+    Offline,
+}
 
-#[derive(Clone, Debug)]
-pub enum Color { Verde, Rojo }
-
-// ====== Mensajes que recibe la Estación======
+// ===============================
+//       MENSAJES HACIA LA ESTACIÓN
+// ===============================
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -39,44 +34,74 @@ pub struct NuevoVehiculo {
 
 #[derive(Message)]
 #[rtype(result = "()")]
-pub struct ActualizacionSemaforos {
-    pub semaforos: HashMap<TarjetaId, Color>,
+pub struct ActualizarLimiteEmpresa {
+    pub empresa_id: String,
+    pub nuevo_limite: u64,
 }
 
 #[derive(Message)]
 #[rtype(result = "()")]
-pub struct HeartbeatGateway {
-    pub estado: Conexion,
+pub struct ActualizarLimiteTarjeta {
+    pub tarjeta_id: TarjetaId,
+    pub nuevo_limite: u64,
 }
 
+// Para simular reconexión al shard
 #[derive(Message)]
 #[rtype(result = "()")]
-pub struct SincronizarVentas;
+pub struct ShardEnLinea;
+
+// Para sincronizar ventas acumuladas durante offline
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SubirVentasPendientes;
 
 // ===============================
-//           ESTACIÓN
+//            ESTACIÓN
 // ===============================
 
 pub struct Estacion {
     pub id: EstacionId,
+
     pub conexion: Conexion,
+
+    // Límite por defecto (cuando no hay límite explícito para una empresa)
+    pub limite_empresa_default: u64,
+
+    // Límite por empresa (empresa_id -> limite)
+    pub limites_empresas: HashMap<String, u64>,
+
+    // Límite por tarjeta (tarjeta_id -> limite_individual)
+    pub limites_tarjetas: HashMap<TarjetaId, u64>,
+
+    // Mapear tarjeta -> empresa a la que pertenece
+    pub tarjeta_empresa: HashMap<TarjetaId, String>,
+
+    // Saldos locales por tarjeta
+    pub saldos_tarjetas: HashMap<TarjetaId, u64>,
+
+    pub saldos_empresa: HashMap<String, u64>,
+
+    pub buffer_offline: Vec<Venta>,
+
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
-    pub semaforos: HashMap<TarjetaId, Color>,
 
-    pub buffer_offline: Vec<SurtVenta>,
-
-    pub gateway: Addr<Gateway>,
+    // falta: pub shard: Addr<Shard>
 }
 
 impl Estacion {
-    pub fn new(id: EstacionId, gateway: Addr<Gateway>) -> Self {
+    pub fn new(id: EstacionId, limite_empresa_default: u64) -> Self {
         Self {
             id,
             conexion: Conexion::Online,
-            surtidores: HashMap::new(),
-            semaforos: HashMap::new(),
+            limite_empresa_default,
+            limites_empresas: HashMap::new(),
+            limites_tarjetas: HashMap::new(),
+            tarjeta_empresa: HashMap::new(),
+            saldos_tarjetas: HashMap::new(),
+            saldos_empresa: HashMap::new(),
             buffer_offline: Vec::new(),
-            gateway,
+            surtidores: HashMap::new(),
         }
     }
 
@@ -87,30 +112,24 @@ impl Estacion {
         }
     }
 
-    fn autorizar_o_rechazar(&self, surtidor_id: SurtidorId, tarjeta_id: TarjetaId, monto: u64) {
-        match self.conexion {
-            Conexion::Online => {
-                println!("[Estación {}] Online: enviando VentaOnline al Gateway.", self.id);
-                let venta = GwVenta { tarjeta_id, surtidor_id, monto };
-                self.gateway.do_send(VentaOnline { venta });
-            }
-            Conexion::Offline => {
-                let color = self.semaforos.get(&tarjeta_id).cloned().unwrap_or(Color::Rojo);
-                let autorizada = matches!(color, Color::Verde);
-                println!(
-                    "[Estación {}] Offline → tarjeta {} {:?}",
-                    self.id, tarjeta_id, color
-                );
-                if let Some(s) = self.surtidores.get(&surtidor_id) {
-                    s.do_send(SurtVentaAutorizada {
-                        surtidor_id,
-                        tarjeta_id,
-                        monto,
-                        autorizada,
-                    });
-                }
-            }
+    fn autorizar_local(&self, tarjeta_id: &TarjetaId, monto: u64) -> bool {
+        let limite_tarj = self.limites_tarjetas.get(tarjeta_id).cloned().unwrap_or(0);
+        let saldo_tarj = self.saldos_tarjetas.get(tarjeta_id).cloned().unwrap_or(0);
+
+        if saldo_tarj + monto > limite_tarj {
+            return false;
         }
+
+        // Si conocemos la empresa de la tarjeta, aplicamos el límite de esa empresa
+        if let Some(emp_id) = self.tarjeta_empresa.get(tarjeta_id) {
+        let limite_emp = self.limites_empresas.get(emp_id).unwrap_or(&self.limite_empresa_default);
+        let saldo_emp = self.saldos_empresa.get(emp_id).cloned().unwrap_or(0);
+
+        if saldo_emp + monto > *limite_emp {
+            return false;
+        }
+        }
+        true
     }
 }
 
@@ -134,28 +153,40 @@ impl Handler<NuevoVehiculo> for Estacion {
         if let Some(surt) = self.surtidores.get(&msg.surtidor_id) {
             surt.do_send(SurtNuevoVehiculo {
                 surtidor_id: msg.surtidor_id,
-                tarjeta_id: msg.tarjeta_id,
+                tarjeta_id: msg.tarjeta_id.clone(),
                 monto: msg.monto,
             });
         } else {
             eprintln!(
-                "[Estación {}] Surtidor {} no existe: no puedo encolar vehículo.",
+                "[Estación {}] Surtidor {} no existe.",
                 self.id, msg.surtidor_id
             );
         }
     }
 }
 
-
 impl Handler<SurtAutoEnCola> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: SurtAutoEnCola, _ctx: &mut Context<Self>) {
         println!(
-            "[Estación {}] Vehículo en surtidor {} → validando tarjeta {}.",
-            self.id, msg.surtidor_id, msg.tarjeta_id
+            "[Estación {}] Validando tarjeta {} para monto {}.",
+            self.id, msg.tarjeta_id, msg.monto
         );
-        self.autorizar_o_rechazar(msg.surtidor_id, msg.tarjeta_id, msg.monto);
+
+        let ok = match self.conexion {
+            Conexion::Online => true,
+            Conexion::Offline => self.autorizar_local(&msg.tarjeta_id, msg.monto),
+        };
+
+        if let Some(s) = self.surtidores.get(&msg.surtidor_id) {
+            s.do_send(SurtVentaAutorizada {
+                surtidor_id: msg.surtidor_id,
+                tarjeta_id: msg.tarjeta_id,
+                monto: msg.monto,
+                autorizada: ok,
+            });
+        }
     }
 }
 
@@ -166,88 +197,104 @@ impl Handler<SurtCargaCompleta> for Estacion {
         match self.conexion {
             Conexion::Online => {
                 println!(
-                    "[Estación {}] Carga completada → reenviando VentaOnline al Gateway.",
+                    "[Estación {}] Enviando venta online al shard (no implementado).",
                     self.id
                 );
-                let gw_venta = GwVenta {
-                    tarjeta_id: msg.venta.tarjeta_id,
-                    surtidor_id: msg.venta.surtidor_id,
-                    monto: msg.venta.monto,
-                };
-                self.gateway.do_send(VentaOnline { venta: gw_venta });
+                // TODO: self.shard.do_send(VentaOnline { ... });
             }
             Conexion::Offline => {
-                println!("[Estación {}] Offline → almacenando venta local.", self.id);
-                self.buffer_offline.push(msg.venta);
+                println!(
+                    "[Estación {}] Offline → guardando venta local.",
+                    self.id
+                );
+                self.buffer_offline.push(msg.venta.clone());
+
+                // actualizar saldo local
+                let empresa = self.tarjeta_empresa[&msg.venta.tarjeta_id].clone();
+                *self.saldos_empresa.entry(empresa).or_default() += msg.venta.monto;
+                let entry = self.saldos_tarjetas.entry(msg.venta.tarjeta_id.clone()).or_default();
+                *entry += msg.venta.monto;
             }
         }
     }
 }
 
-
-impl Handler<HeartbeatGateway> for Estacion {
+impl Handler<ActualizarLimiteEmpresa> for Estacion {
     type Result = ();
 
-    fn handle(&mut self, msg: HeartbeatGateway, _ctx: &mut Context<Self>) {
-        self.conexion = msg.estado;
+    fn handle(&mut self, msg: ActualizarLimiteEmpresa, _ctx: &mut Context<Self>) {
+        self.limites_empresas.insert(msg.empresa_id.clone(), msg.nuevo_limite);
         println!(
-            "[Estación {}] Estado de conexión → {:?}",
-            self.id, self.conexion
-        );
-
-        if let Conexion::Online = self.conexion {
-            if !self.buffer_offline.is_empty() {
-                let batch_gw: Vec<GwVenta> = self.buffer_offline
-                    .drain(..)
-                    .map(|v| GwVenta {
-                        tarjeta_id: v.tarjeta_id,
-                        surtidor_id: v.surtidor_id,
-                        monto: v.monto,
-                    })
-                    .collect();
-
-                self.gateway.do_send(VentaOfflineBatch {
-                    estacion_id: self.id,
-                    ventas: batch_gw,
-                });
-            }
-        }
-    }
-}
-
-impl Handler<ActualizacionSemaforos> for Estacion {
-    type Result = ();
-
-    fn handle(&mut self, msg: ActualizacionSemaforos, _ctx: &mut Context<Self>) {
-        self.semaforos = msg.semaforos;
-        println!(
-            "[Estación {}] Semáforos actualizados ({} tarjetas).",
-            self.id,
-            self.semaforos.len()
+            "[Estación {}] Nuevo límite empresa '{}' = {}",
+            self.id, msg.empresa_id, msg.nuevo_limite
         );
     }
 }
 
-impl Handler<SincronizarVentas> for Estacion {
+impl Handler<ActualizarLimiteTarjeta> for Estacion {
     type Result = ();
 
-    fn handle(&mut self, _msg: SincronizarVentas, _ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: ActualizarLimiteTarjeta, _ctx: &mut Context<Self>) {
+        self.limites_tarjetas.insert(msg.tarjeta_id.clone(), msg.nuevo_limite);
+
+        println!(
+            "[Estación {}] Nuevo límite para tarjeta {} = {}",
+            self.id, msg.tarjeta_id, msg.nuevo_limite
+        );
+    }
+}
+
+// Registrar una tarjeta y su empresa asociada
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct RegistrarTarjeta {
+    pub tarjeta_id: TarjetaId,
+    pub empresa_id: String,
+    pub limite_individual: u64,
+    pub saldo_local: u64,
+}
+
+impl Handler<RegistrarTarjeta> for Estacion {
+    type Result = ();
+
+    fn handle(&mut self, msg: RegistrarTarjeta, _ctx: &mut Context<Self>) {
+        self.tarjeta_empresa.insert(msg.tarjeta_id.clone(), msg.empresa_id.clone());
+        self.limites_tarjetas.insert(msg.tarjeta_id.clone(), msg.limite_individual);
+        self.saldos_tarjetas.insert(msg.tarjeta_id.clone(), msg.saldo_local);
+
+        println!(
+            "[Estación {}] Registrada tarjeta {} -> empresa {} (límite {}, saldo {})",
+            self.id, msg.tarjeta_id, msg.empresa_id, msg.limite_individual, msg.saldo_local
+        );
+    }
+}
+
+impl Handler<ShardEnLinea> for Estacion {
+    type Result = ();
+
+    fn handle(&mut self, _msg: ShardEnLinea, _ctx: &mut Context<Self>) {
+        println!("[Estación {}] Shard reconectado.", self.id);
+        self.conexion = Conexion::Online;
+    }
+}
+
+impl Handler<SubirVentasPendientes> for Estacion {
+    type Result = ();
+
+    fn handle(&mut self, _msg: SubirVentasPendientes, _ctx: &mut Context<Self>) {
         if self.buffer_offline.is_empty() {
-            println!("[Estación {}] No hay ventas pendientes.", self.id);
-        } else {
-            let batch_gw: Vec<GwVenta> = self.buffer_offline
-                .drain(..)
-                .map(|v| GwVenta {
-                    tarjeta_id: v.tarjeta_id,
-                    surtidor_id: v.surtidor_id,
-                    monto: v.monto,
-                })
-                .collect();
-
-            self.gateway.do_send(VentaOfflineBatch {
-                estacion_id: self.id,
-                ventas: batch_gw,
-            });
+            println!("[Estación {}] No hay ventas offline pendientes.", self.id);
+            return;
         }
+
+        println!(
+            "[Estación {}] Subiendo {} ventas offline al shard...",
+            self.id,
+            self.buffer_offline.len()
+        );
+
+        // TODO: shard.do_send(VentaOfflineBatch { ... });
+
+        self.buffer_offline.clear();
     }
 }

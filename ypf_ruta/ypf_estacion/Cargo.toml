@@ -6,4 +6,3 @@ edition = "2021"
 [dependencies]
 actix = { workspace = true }
 actix-rt = { workspace = true }
-ypf_gateway = { path = "../ypf_gateway" }
