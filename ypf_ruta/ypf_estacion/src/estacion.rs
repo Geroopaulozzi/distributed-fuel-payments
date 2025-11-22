@@ -1,5 +1,6 @@
 use actix::prelude::*;
 use std::collections::HashMap;
+use ypf_tcp::{TcpLine, spawn_listener};
 
 use crate::surtidor::{
     Surtidor,
@@ -139,8 +140,59 @@ impl Actor for Estacion {
     fn started(&mut self, ctx: &mut Self::Context) {
         println!("[Estación {}] iniciada.", self.id);
         self.crear_surtidores(3, ctx);
+
+        // arrancar listener TCP para esta estación en puerto 4100 + id
+        let port = 4100u16.saturating_add(self.id as u16);
+        let listen_addr = format!("127.0.0.1:{}", port);
+        spawn_listener(listen_addr, ctx.address().recipient());
     }
 }
+
+impl Handler<TcpLine> for Estacion {
+    type Result = ();
+
+    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) {
+        println!("[Estación {}] tcp linea recibida: {}", self.id, msg.0);
+        let parts: Vec<&str> = msg.0.split_whitespace().collect();
+        if parts.is_empty() {
+            return;
+        }
+        match parts[0] {
+            // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
+            "NUEVO_VEHICULO" if parts.len() >= 4 => {
+                if let (Ok(sid), Ok(tid), Ok(monto)) = (
+                    parts[1].parse::<u64>(),
+                    parts[2].parse::<u64>(),
+                    parts[3].parse::<u64>(),
+                ) {
+                    self.handle(
+                        NuevoVehiculo {
+                            surtidor_id: sid,
+                            tarjeta_id: tid,
+                            monto,
+                        },
+                        _ctx,
+                    );
+                } else {
+                    eprintln!("[Estación {}] params inválidos: {:?}", self.id, parts);
+                }
+            }
+            "PRINT" => {
+                println!(
+                    "[Estación {}] estado: limites_empresas={:?}, limites_tarjetas={:?}, saldos_tarjetas={:?}",
+                    self.id, self.limites_empresas, self.limites_tarjetas, self.saldos_tarjetas
+                );
+            }
+            "SUBIR_PENDIENTES" => {
+                self.handle(SubirVentasPendientes, _ctx);
+            }
+            _ => {
+                println!("[Estación {}] comando TCP desconocido: {}", self.id, msg.0);
+            }
+        }
+    }
+}
+
 
 // ===============================
 //           HANDLERS

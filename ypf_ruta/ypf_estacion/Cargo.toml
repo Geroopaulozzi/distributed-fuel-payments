@@ -6,3 +6,5 @@ edition = "2021"
 [dependencies]
 actix = { workspace = true }
 actix-rt = { workspace = true }
+ypf_tcp = { path = "../ypf_tcp" }
+tokio = { version = "1", features = ["full"] }

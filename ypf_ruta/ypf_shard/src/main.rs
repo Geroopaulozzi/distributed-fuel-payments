@@ -1,38 +1,20 @@
+use actix_rt;
 use actix::prelude::*;
-use ypf_shard::shard::*;
 use std::time::Duration;
+use ypf_shard::shard::{Shard, Role};
 
 #[actix_rt::main]
-async fn main() {
-    // Hardcodeamos rol Master por ahora -> más adelante implementamos bully
-    let shard_addr = Shard::new(Role::Master).start();
+async fn main() -> std::io::Result<()> {
+    // iniciar actor shard
+    let _addr = Shard::new(Role::Master).start();
 
-    // Simular actualizaciones desde una estación
-    let resp = shard_addr.send(UpdateSpending {
-        empresa_id: "empresa_1".into(),
-        tarjeta_id: "tarjeta_a".into(),
-        monto: 1000,
-    }).await;
+    println!("[Main] Shard iniciado. Presiona Ctrl+C para salir.");
 
-    if let Ok(r) = resp {
-        println!("[Main] Update respuesta: ok={} empresa_total={} tarjeta_total={}",
-            r.ok, r.empresa_total, r.tarjeta_total);
-    }
+    // esperar Ctrl+C para terminar limpiamente
+    tokio::signal::ctrl_c().await.expect("failed to listen for ctrl_c");
+    println!("[Main] Ctrl+C recibido. Saliendo.");
 
-    // Otra carga
-    let _ = shard_addr.send(UpdateSpending {
-        empresa_id: "empresa_1".into(),
-        tarjeta_id: "tarjeta_b".into(),
-        monto: 2000,
-    }).await;
-
-    // Consultar desde la empresa
-    let q = shard_addr.send(QueryEmpresa { empresa_id: "empresa_1".into() }).await;
-    if let Ok(query_resp) = q {
-        println!("[Main] Query empresa total={} saldos={:?}", query_resp.empresa_total, query_resp.saldos_tarjetas);
-    }
-
-    // Dar tiempo a ver prints si se ejecuta como binario
-    actix_rt::time::sleep(Duration::from_millis(200)).await;
-    System::current().stop();
+    // opcional: esperar un poco para permitir limpieza
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(())
 }

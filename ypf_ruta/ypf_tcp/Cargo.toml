@@ -1,0 +1,9 @@
+[package]
+name = "ypf_tcp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+actix = { workspace = true }
+actix-rt = { workspace = true }
+tokio = { version = "1", features = ["full"] }

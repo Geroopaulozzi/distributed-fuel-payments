@@ -100,8 +100,10 @@ dependencies = [
  "actix-rt",
  "serde",
  "serde_json",
+ "tokio",
  "ypf_estacion",
  "ypf_shard",
+ "ypf_tcp",
 ]
 
 [[package]]
@@ -350,7 +352,19 @@ dependencies = [
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af407857209536a95c8e56f8231ef2c2e2aff839b22e07a1ffcbc617e9db9fa5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -473,6 +487,8 @@ version = "0.1.0"
 dependencies = [
  "actix",
  "actix-rt",
+ "tokio",
+ "ypf_tcp",
 ]
 
 [[package]]
@@ -483,5 +499,16 @@ dependencies = [
  "actix-rt",
  "serde",
  "serde_json",
+ "tokio",
  "ypf_estacion",
+ "ypf_tcp",
+]
+
+[[package]]
+name = "ypf_tcp"
+version = "0.1.0"
+dependencies = [
+ "actix",
+ "actix-rt",
+ "tokio",
 ]

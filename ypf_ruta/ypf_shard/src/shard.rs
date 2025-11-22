@@ -1,5 +1,6 @@
 use actix::prelude::*;
 use std::collections::HashMap;
+use ypf_tcp::TcpLine;
 
 pub type TarjetaId = String;
 pub type EmpresaId = String;
@@ -67,8 +68,12 @@ impl Shard {
 impl Actor for Shard {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Self::Context) {
+    fn started(&mut self, ctx: &mut Self::Context) {
         println!("[Shard] Iniciado con rol: {:?}", self.role);
+
+        // arrancar listener TCP que reenvía líneas a este actor
+        let listen_addr = "127.0.0.1:4000".to_string();
+        ypf_tcp::spawn_listener(listen_addr, ctx.address().recipient());
     }
 }
 
@@ -104,5 +109,46 @@ impl Handler<QueryEmpresa> for Shard {
             empresa_total,
         };
         MessageResult(resp)
+    }
+}
+
+impl Handler<TcpLine> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) {
+        println!("[Shard] tcp recibido: {}", msg.0);
+        let parts: Vec<&str> = msg.0.split_whitespace().collect();
+        if parts.is_empty() {
+            return;
+        }
+        match parts[0] {
+            // formato: UPDATE <empresa_id> <tarjeta_id> <monto>
+            "UPDATE" if parts.len() >= 4 => {
+                let empresa = parts[1].to_string();
+                let tarjeta = parts[2].to_string();
+                if let Ok(monto) = parts[3].parse::<u64>() {
+                    let (empresa_total, tarjeta_total) = self.apply_update(&empresa, &tarjeta, monto);
+                    println!(
+                        "[Shard] UPDATE aplicado: empresa_total={} tarjeta_total={}",
+                        empresa_total, tarjeta_total
+                    );
+                } else {
+                    println!("[Shard] UPDATE monto inválido: {}", parts[3]);
+                }
+            }
+            // formato: QUERY <empresa_id>
+            "QUERY" if parts.len() >= 2 => {
+                let empresa = parts[1].to_string();
+                let saldos = self.gastos.get(&empresa).cloned().unwrap_or_else(HashMap::new);
+                let empresa_total = saldos.values().copied().sum::<u64>();
+                println!(
+                    "[Shard] QUERY empresa={} total={} saldos={:?}",
+                    empresa, empresa_total, saldos
+                );
+            }
+            _ => {
+                println!("[Shard] comando TCP desconocido: {}", msg.0);
+            }
+        }
     }
 }

@@ -1,9 +1,5 @@
 use std::env;
 use std::fs;
-use std::time::Duration;
-
-use actix::prelude::*;
-
 use empresa::empresa::*;
 
 #[actix_rt::main]
@@ -18,8 +14,10 @@ async fn main() {
             Ok(addr) => {
                 // Enviamos el mensaje para imprimir estado
                 addr.do_send(ConsultarSaldoEmpresa);
-                // Esperamos un poco para que el actor procese el mensaje antes de terminar
-                actix_rt::time::sleep(Duration::from_millis(200)).await;
+                // mantener app viva hasta Ctrl+C para poder recibir TCP
+                println!("Empresa iniciada. Presiona Ctrl+C para salir.");
+                tokio::signal::ctrl_c().await.expect("failed to listen for ctrl_c");
+                println!("Empresa finalizando.");
             }
             Err(e) => eprintln!("Error parseando JSON: {}", e),
         },
