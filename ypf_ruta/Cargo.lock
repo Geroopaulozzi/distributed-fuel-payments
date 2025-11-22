@@ -101,7 +101,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ypf_estacion",
- "ypf_gateway",
  "ypf_shard",
 ]
 
@@ -485,5 +484,4 @@ dependencies = [
  "serde",
  "serde_json",
  "ypf_estacion",
- "ypf_gateway",
 ]

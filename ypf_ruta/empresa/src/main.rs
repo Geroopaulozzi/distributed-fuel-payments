@@ -11,7 +11,7 @@ async fn main() {
     println!("Iniciando empresa...");
 
     let args: Vec<String> = env::args().collect();
-    let path = args.get(1).map(|s| s.as_str()).unwrap_or("empresa.json");
+    let path = args.get(2).map(|s| s.as_str()).unwrap_or("empresa.json");
 
     match fs::read_to_string(path) {
         Ok(json) => match Empresa::start_from_json(&json) {

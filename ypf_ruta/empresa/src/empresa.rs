@@ -2,7 +2,6 @@ use actix::prelude::*;
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use ypf_estacion::estacion::Estacion;
-use ypf_gateway::gateway_mock::Gateway;
 use serde_json;
 
 pub type TarjetaId = String;
@@ -127,11 +126,10 @@ impl Empresa {
 
         let cfg: EmpresaConfig = serde_json::from_str(json)?;
 
-        // Crear estaciones: asignamos IDs numéricos secuenciales y creamos un Gateway por estación.
+        // Crear estaciones: asignamos IDs numéricos secuenciales por estación.
         let mut estaciones_map: HashMap<String, Addr<Estacion>> = HashMap::new();
         for (idx, est_name) in cfg.estaciones.iter().enumerate() {
-            let gw = Gateway.start();
-            let est = Estacion::new((idx as u64) + 1, gw).start();
+            let est = Estacion::new((idx as u64) + 1, 0).start();
             estaciones_map.insert(est_name.clone(), est);
         }
 

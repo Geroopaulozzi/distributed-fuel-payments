@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 actix = { workspace = true }
 actix-rt = { workspace = true }
-ypf_gateway = { path = "../ypf_gateway" }
 ypf_estacion = { path = "../ypf_estacion" }
 ypf_shard = { path = "../ypf_shard" }
 serde = { version = "1.0.228", features = ["derive"] }
