@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "ypf_gateway",
     "ypf_estacion",
     "empresa",
 ]

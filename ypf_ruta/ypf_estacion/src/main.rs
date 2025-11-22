@@ -1,14 +1,11 @@
 use actix::prelude::*;
 use ypf_estacion::estacion::{Estacion, NuevoVehiculo};
-use ypf_gateway::gateway_mock::Gateway;
 
 #[actix_rt::main]
 async fn main() {
     println!("Iniciando sistema de Estación YPF Ruta...");
 
-    let gateway = Gateway.start();
-
-    let estacion = Estacion::new(1, gateway.clone()).start();
+    let estacion = Estacion::new(1, 1000).start();
 
     // Simulamos llegada de vehículos
     estacion.do_send(NuevoVehiculo {

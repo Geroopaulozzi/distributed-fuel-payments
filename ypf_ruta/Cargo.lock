@@ -473,13 +473,4 @@ version = "0.1.0"
 dependencies = [
  "actix",
  "actix-rt",
- "ypf_gateway",
-]
-
-[[package]]
-name = "ypf_gateway"
-version = "0.1.0"
-dependencies = [
- "actix",
- "actix-rt",
 ]
