@@ -1,116 +1,106 @@
 use actix::prelude::*;
-use tokio::net::{TcpListener as TokioTcpListener, TcpStream as TokioTcpStream};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use std::io;
+use std::sync::Arc;
 
 #[derive(Message, Clone)]
 #[rtype(result = "()")]
 pub struct TcpLine(pub String);
 
-pub struct TcpRouter {
-    pub dest: Recipient<TcpLine>,
-}
+/// Actor-safe handler de líneas TCP
+pub type LineHandler = Arc<dyn Fn(String) + Send + Sync>;
 
-impl Actor for TcpRouter {
-    type Context = Context<Self>;
-}
-
-#[derive(Message)]
-#[rtype(result = "()")]
-struct RoutedLine(pub String);
-
-impl Handler<RoutedLine> for TcpRouter {
-    type Result = ();
-
-    fn handle(&mut self, msg: RoutedLine, _ctx: &mut Context<Self>) {
-        let _ = self.dest.do_send(TcpLine(msg.0));
-    }
-}
-
+/// Spawn listener TCP que reenvía líneas a un actor Actix mediante `Recipient<TcpLine>`
 pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
-    // 1) Crear actor router que reenvía hacia Actix de manera segura
-    let router_addr = TcpRouter { dest }.start();
+    let dest_arc = Arc::new(dest);
 
-    // 2) Canal Tokio -> Actix (nunca se bloquea)
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
-    // 3) Task Actix que lee ese canal y reenvía al actor Router
-    actix_rt::spawn(async move {
-        while let Some(line) = rx.recv().await {
-            let _ = router_addr.do_send(RoutedLine(line));
-        }
-    });
-
-    // 4) Task Tokio que acepta conexiones y lee líneas
     tokio::spawn(async move {
-        match TokioTcpListener::bind(&addr).await {
-            Ok(listener) => {
-                println!("[ypf_tcp] listening on {}", addr);
-
-                loop {
-                    let (socket, peer) = match listener.accept().await {
-                        Ok(x) => x,
-                        Err(e) => {
-                            eprintln!("[ypf_tcp] accept error: {}", e);
-                            continue;
-                        }
-                    };
-
-                    let tx2 = tx.clone();
-
-                    tokio::spawn(async move {
-                        let (read_half, mut write_half) = tokio::io::split(socket);
-                        let mut reader = TokioBufReader::new(read_half);
-
-                        loop {
-                            let mut line = String::new();
-
-                            match reader.read_line(&mut line).await {
-                                Ok(0) => {
-                                    println!("[ypf_tcp] connection closed {}", peer);
-                                    break;
-                                }
-                                Ok(_) => {
-                                    let clean = line.trim_end_matches(&['\r','\n'][..]).to_string();
-
-                                    if tx2.send(clean).is_err() {
-                                        break;
-                                    }
-
-                                    // ACK CORREGIDO
-                                    if let Err(e) = write_half.write_all(b"ACK\n").await {
-                                        eprintln!("[ypf_tcp] ACK error {}: {}", peer, e);
-                                        break;
-                                    }
-                                    if let Err(e) = write_half.flush().await {
-                                        eprintln!("[ypf_tcp] flush error {}: {}", peer, e);
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("[ypf_tcp] read error {}: {}", peer, e);
-                                    break;
-                                }
-                            }
-                        }
-                    });
-                }
+        let listener = match TcpListener::bind(&addr).await {
+            Ok(l) => {
+                println!("[TCP] Listening on {}", addr);
+                l
             }
             Err(e) => {
-                eprintln!("[ypf_tcp] bind error {}: {}", addr, e);
+                eprintln!("[TCP] Bind error {}: {}", addr, e);
+                return;
             }
+        };
+
+        loop {
+            let (socket, peer) = match listener.accept().await {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("[TCP] Accept error: {}", e);
+                    continue;
+                }
+            };
+
+            let dest_clone = dest_arc.clone();
+
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = socket.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) => {
+                            println!("[TCP] Connection closed: {}", peer);
+                            break;
+                        }
+                        Ok(_) => {
+                            let clean = line.trim_end_matches(&['\r','\n'][..]).to_string();
+
+                            // Enviar al actor
+                            let _ = dest_clone.do_send(TcpLine(clean.clone()));
+
+                            // responder ACK
+                            if let Err(e) = write_half.write_all(b"ACK\n").await {
+                                eprintln!("[TCP] ACK error {}: {}", peer, e);
+                                break;
+                            }
+                            if let Err(e) = write_half.flush().await {
+                                eprintln!("[TCP] Flush error {}: {}", peer, e);
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[TCP] Read error {}: {}", peer, e);
+                            break;
+                        }
+                    }
+                }
+            });
         }
     });
 }
 
+/// Enviar mensaje TCP con ACK, opcionalmente se pueden agregar retries
 pub async fn tcp_send(addr: &str, msg: &str) -> io::Result<String> {
-    let mut stream = TokioTcpStream::connect(addr).await?;
-    stream.write_all(msg.as_bytes()).await?;
-    stream.write_all(b"\n").await?;
-    stream.flush().await?;
+    let mut retries = 3;
+    loop {
+        match TcpStream::connect(addr).await {
+            Ok(mut stream) => {
+                stream.write_all(msg.as_bytes()).await?;
+                stream.write_all(b"\n").await?;
+                stream.flush().await?;
 
-    let mut reader = TokioBufReader::new(stream);
-    let mut resp = String::new();
-    reader.read_line(&mut resp).await?;
-    Ok(resp.trim_end().to_string())
+                let mut reader = BufReader::new(stream);
+                let mut resp = String::new();
+                reader.read_line(&mut resp).await?;
+                return Ok(resp.trim_end().to_string());
+            }
+            Err(e) => {
+                retries -= 1;
+                if retries == 0 {
+                    return Err(e);
+                } else {
+                    println!("[TCP] Retry connecting to {}...", addr);
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
 }
