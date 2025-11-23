@@ -190,7 +190,7 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => return,
                 };
-
+                println!("[Estación {}] Enviando a sí misma NuevoVehiculo(surtidor={}, tarjeta={}, monto={})", self.id, surtidor_id, tarjeta_id, monto);
                 ctx.address().do_send(NuevoVehiculo {
                     surtidor_id,
                     tarjeta_id,

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TarjetaInfo {
-    pub tarjeta_id: String,
+    pub tarjeta_id: u64,
     pub limite_individual: u64,
     pub saldo_local: u64,
 }
@@ -30,7 +30,7 @@ pub struct ConsultarSaldoEmpresa;
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ConsultarSaldoTarjeta {
-    pub tarjeta_id: String,
+    pub tarjeta_id: u64,
 }
 
 #[derive(Message)]
@@ -42,14 +42,14 @@ pub struct CambiarLimiteEmpresa {
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct CambiarLimiteTarjeta {
-    pub tarjeta_id: String,
+    pub tarjeta_id: u64,
     pub nuevo_limite: u64,
 }
 
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct OrdenarCargaCombustible {
-    pub tarjeta_id: String,
+    pub tarjeta_id: u64,
     pub estacion_id: String,
     pub monto: u64,
 }
@@ -59,7 +59,7 @@ pub struct Empresa {
     pub empresa_id: u64,
     pub nombre: String,
     pub limite_empresa: u64,
-    pub tarjetas: HashMap<String, TarjetaInfo>,
+    pub tarjetas: HashMap<u64, TarjetaInfo>,
     pub estaciones: Vec<String>,
 }
 
@@ -68,7 +68,7 @@ impl Empresa {
         empresa_id: u64,
         nombre: String,
         limite_empresa: u64,
-        tarjetas: HashMap<String, TarjetaInfo>,
+        tarjetas: HashMap<u64, TarjetaInfo>,
     ) -> Self {
         Self {
             empresa_id,
@@ -81,19 +81,36 @@ impl Empresa {
 
     pub fn start_from_json(json: &str) -> Result<Empresa, serde_json::Error> {
         #[derive(Deserialize)]
-        struct EmpresaConfig {
+        struct EmpresaConfigRaw {
             empresa_id: u64,
             nombre: String,
             limite_empresa: u64,
-            tarjetas: Vec<TarjetaInfo>,
+            tarjetas: Vec<RawTarjeta>,
             estaciones: Option<Vec<String>>,
         }
 
-        let cfg: EmpresaConfig = serde_json::from_str(json)?;
+        #[derive(Deserialize)]
+        struct RawTarjeta {
+            tarjeta_id: serde_json::Value,
+            limite_individual: u64,
+            saldo_local: u64,
+        }
+
+        let cfg: EmpresaConfigRaw = serde_json::from_str(json)?;
 
         let mut tarjetas_map = HashMap::new();
         for t in cfg.tarjetas.into_iter() {
-            tarjetas_map.insert(t.tarjeta_id.clone(), t);
+            let tid = match t.tarjeta_id {
+                serde_json::Value::Number(ref n) => n.as_u64().ok_or_else(|| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, "tarjeta_id number out of range")))?,
+                serde_json::Value::String(ref s) => s.parse::<u64>().map_err(|e| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid tarjeta_id '{}' : {}", s, e))))?,
+                _ => return Err(serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, "tarjeta_id must be a string or number"))),
+            };
+            let info = TarjetaInfo {
+                tarjeta_id: tid,
+                limite_individual: t.limite_individual,
+                saldo_local: t.saldo_local,
+            };
+            tarjetas_map.insert(tid, info);
         }
 
         Ok(Empresa {
@@ -161,7 +178,10 @@ impl Handler<TcpLine> for Empresa {
             "PRINT" => ctx.address().do_send(PrintState),
             "CONSULTAR_EMPRESA" => ctx.address().do_send(ConsultarSaldoEmpresa),
             "CONSULTAR_TARJETA" if parts.len() >= 2 => {
-                ctx.address().do_send(ConsultarSaldoTarjeta { tarjeta_id: parts[1].to_string() });
+                match parts[1].parse::<u64>() {
+                    Ok(tid) => ctx.address().do_send(ConsultarSaldoTarjeta { tarjeta_id: tid }),
+                    Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
+                }
             }
             "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 2 => {
                 if let Ok(n) = parts[1].parse::<u64>() {
@@ -169,17 +189,40 @@ impl Handler<TcpLine> for Empresa {
                 }
             }
             "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
-                if let Ok(n) = parts[2].parse::<u64>() {
-                    ctx.address().do_send(CambiarLimiteTarjeta {
-                        tarjeta_id: parts[1].to_string(),
-                        nuevo_limite: n,
-                    });
+                match parts[1].parse::<u64>() {
+                    Ok(tid) => {
+                        if let Ok(n) = parts[2].parse::<u64>() {
+                            ctx.address().do_send(CambiarLimiteTarjeta { tarjeta_id: tid, nuevo_limite: n });
+                        } else {
+                            println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: nuevo_limite inválido: {}", self.empresa_id, parts[2]);
+                        }
+                    }
+                    Err(_) => println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
                 }
             }
             "TCP" if parts.len() >= 3 => {
                 let host = parts[1].to_string();
                 let mensaje = parts[2..].join(" ");
                 ctx.address().do_send(SendTcp { host, line: mensaje });
+            }
+            "CARGAR_VEHICULO" if parts.len() >= 5 => {
+                // Formato esperado: CARGAR_VEHICULO <host> <surtidor_id> <tarjeta_id> <monto>
+                let host = parts[1].to_string();
+                if let Ok(surtidor_id) = parts[2].parse::<u64>() {
+                    if let Ok(tarjeta_id_num) = parts[3].parse::<u64>() {
+                        if let Ok(monto) = parts[4].parse::<u64>() {
+                            // La estación espera: NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
+                            let line = format!("NUEVO_VEHICULO {} {} {}", surtidor_id, tarjeta_id_num, monto);
+                            ctx.address().do_send(SendTcp { host, line });
+                        } else {
+                            println!("[Empresa {}] monto inválido en CARGAR_VEHICULO", self.empresa_id);
+                        }
+                    } else {
+                        println!("[Empresa {}] tarjeta_id inválido en CARGAR_VEHICULO", self.empresa_id);
+                    }
+                } else {
+                    println!("[Empresa {}] surtidor_id inválido en CARGAR_VEHICULO", self.empresa_id);
+                }
             }
             _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
         }
