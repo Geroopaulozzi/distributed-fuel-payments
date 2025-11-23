@@ -55,6 +55,7 @@ pub struct OrdenarCargaCombustible {
 }
 
 // ================== Actor Empresa ==================
+#[derive(Debug)]
 pub struct Empresa {
     pub empresa_id: u64,
     pub nombre: String,
