@@ -161,15 +161,17 @@ impl Actor for Estacion {
 // ================== Handler TCP ==================
 
 impl Handler<TcpLine> for Estacion {
-    type Result = ();
+    type Result = Option<String>;
 
-    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
         let line = msg.0.trim().to_string();
         println!("[Estación {}] TCP recibido: '{}'", self.id, line);
 
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
             return;
+            // no TCP response, default ACK
+            None
         }
 
         match parts[0] {

@@ -167,9 +167,9 @@ impl Actor for Empresa {
 
 // ================== Handler TCP ==================
 impl Handler<TcpLine> for Empresa {
-    type Result = ();
+    type Result = Option<String>;
 
-    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
         let line = msg.0.trim();
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() { return; }
@@ -226,6 +226,9 @@ impl Handler<TcpLine> for Empresa {
             }
             _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
         }
+
+        // No TCP response by default
+        None
     }
 }
 
