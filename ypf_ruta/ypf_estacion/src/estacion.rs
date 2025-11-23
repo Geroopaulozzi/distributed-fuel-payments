@@ -161,9 +161,9 @@ impl Actor for Estacion {
 // ================== Handler TCP ==================
 
 impl Handler<TcpLine> for Estacion {
-    type Result = ();
+    type Result = Option<String>;
 
-    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
         let line = msg.0.trim().to_string();
         println!("[Estación {}] TCP recibido: '{}'", self.id, line);
 
@@ -177,34 +177,20 @@ impl Handler<TcpLine> for Estacion {
             // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
             "NUEVO_VEHICULO" => {
                 if parts.len() < 4 {
-                    eprintln!("[Estación {}] NUEVO_VEHICULO requiere 3 parámetros", self.id);
                     return None;
                 }
-
                 let surtidor_id = match parts[1].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => {
-                        eprintln!("[Estación {}] surtidor_id inválido: '{}'", self.id, parts[1]);
-                        return None;
-                    }
+                    Err(_) => return None,
                 };
-
                 let tarjeta_id = match parts[2].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => {
-                        eprintln!("[Estación {}] tarjeta_id inválido: '{}'", self.id, parts[2]);
-                        return None;
-                    }
+                    Err(_) => return None,
                 };
-
                 let monto = match parts[3].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => {
-                        eprintln!("[Estación {}] monto inválido: '{}'", self.id, parts[3]);
-                        return None;
-                    }
+                    Err(_) => return None,
                 };
-
                 ctx.address().do_send(NuevoVehiculo {
                     surtidor_id,
                     tarjeta_id,
@@ -215,39 +201,29 @@ impl Handler<TcpLine> for Estacion {
             // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
             "CAMBIAR_LIMITE_EMPRESA" => {
                 if parts.len() < 3 {
-                    eprintln!("[Estación {}] CAMBIAR_LIMITE_EMPRESA requiere 2 parámetros", self.id);
                     return None;
                 }
-
                 let empresa_id = parts[1].to_string();
                 if let Ok(nuevo) = parts[2].parse::<u64>() {
                     ctx.address().do_send(ActualizarLimiteEmpresa {
                         empresa_id,
                         nuevo_limite: nuevo,
                     });
-                } else {
-                    eprintln!("[Estación {}] nuevo_limite inválido: '{}'", self.id, parts[2]);
                 }
             }
 
             // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
             "CAMBIAR_LIMITE_TARJETA" => {
                 if parts.len() < 3 {
-                    eprintln!("[Estación {}] CAMBIAR_LIMITE_TARJETA requiere 2 parámetros", self.id);
                     return None;
                 }
-
                 if let Ok(tid) = parts[1].parse::<u64>() {
                     if let Ok(nuevo) = parts[2].parse::<u64>() {
                         ctx.address().do_send(ActualizarLimiteTarjeta {
                             tarjeta_id: tid,
                             nuevo_limite: nuevo,
                         });
-                    } else {
-                        eprintln!("[Estación {}] nuevo_limite inválido: '{}'", self.id, parts[2]);
                     }
-                } else {
-                    eprintln!("[Estación {}] tarjeta_id inválido: '{}'", self.id, parts[1]);
                 }
             }
 
@@ -257,19 +233,9 @@ impl Handler<TcpLine> for Estacion {
 
             "PRINT" => {
                 println!(
-                    "[Estación {}] PRINT: limites_tarjetas={:?}, limites_empresas={:?}, saldos_tarjetas={:?}, saldos_empresa={:?}",
-                    self.id,
-                    self.limites_tarjetas,
-                    self.limites_empresas,
-                    self.saldos_tarjetas,
-                    self.saldos_empresa,
+                    "[Estación {}] PRINT: limites_tarjetas={:?}, limites_empresas={:?}",
+                    self.id, self.limites_tarjetas, self.limites_empresas
                 );
-            }
-
-            "SAVE" => {
-                // si implementaste persistencia en la estación, llamás aquí
-                // self.save_to_disk();
-                println!("[Estación {}] SAVE (persistencia aún no implementada o solo log)", self.id);
             }
 
             _ => {
@@ -283,7 +249,6 @@ impl Handler<TcpLine> for Estacion {
         None
     }
 }
-
 
 // ================== Handlers LÓGICA ==================
 
