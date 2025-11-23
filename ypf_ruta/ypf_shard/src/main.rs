@@ -14,7 +14,5 @@ async fn main() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await.expect("failed to listen for ctrl_c");
     println!("[Main] Ctrl+C recibido. Saliendo.");
 
-    // opcional: esperar un poco para permitir limpieza
-    tokio::time::sleep(Duration::from_millis(200)).await;
     Ok(())
 }
