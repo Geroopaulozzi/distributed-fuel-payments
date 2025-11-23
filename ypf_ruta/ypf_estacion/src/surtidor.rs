@@ -12,6 +12,10 @@ pub struct Venta {
     pub monto: u64,
 }
 
+// ===============================
+//           MENSAJES
+// ===============================
+
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct NuevoVehiculo {
@@ -51,16 +55,16 @@ pub struct CargaCompleta {
 pub struct Surtidor {
     pub id: SurtidorId,
 
-    // Cola FIFO de cargas pendientes
+    /// Cola FIFO de cargas pendientes (tarjeta, monto)
     pub cola_espera: VecDeque<(TarjetaId, u64)>,
 
-    // Historial de cargas exitosas
+    /// Historial de cargas exitosas
     pub cola_terminados: Vec<Venta>,
 
-    // Indica si el surtidor está en uso
+    /// Indica si el surtidor está en uso
     pub ocupado: bool,
 
-    // Dirección del actor Estación
+    /// Dirección del actor Estación
     pub estacion: Addr<crate::estacion::Estacion>,
 }
 
@@ -92,6 +96,14 @@ impl Handler<NuevoVehiculo> for Surtidor {
     type Result = ();
 
     fn handle(&mut self, msg: NuevoVehiculo, _ctx: &mut Context<Self>) {
+        if msg.surtidor_id != self.id {
+            println!(
+                "[Surtidor {}] Ignorando NuevoVehiculo destinado a surtidor {}",
+                self.id, msg.surtidor_id
+            );
+            return;
+        }
+
         println!(
             "[Surtidor {}] Llega vehículo con tarjeta {} (monto {}).",
             self.id, msg.tarjeta_id, msg.monto
@@ -105,11 +117,18 @@ impl Handler<NuevoVehiculo> for Surtidor {
     }
 }
 
-
 impl Handler<VentaAutorizada> for Surtidor {
     type Result = ();
 
     fn handle(&mut self, msg: VentaAutorizada, ctx: &mut Context<Self>) {
+        if msg.surtidor_id != self.id {
+            println!(
+                "[Surtidor {}] Ignorando VentaAutorizada destinada a surtidor {}",
+                self.id, msg.surtidor_id
+            );
+            return;
+        }
+
         if !msg.autorizada {
             println!(
                 "[Surtidor {}] Carga DENEGADA para tarjeta {}.",
@@ -121,10 +140,9 @@ impl Handler<VentaAutorizada> for Surtidor {
         // Si está ocupado, encolar para más tarde
         if self.ocupado {
             println!(
-                "[Surtidor {}] Ocupado → encolando tarjeta {}.",
-                self.id, msg.tarjeta_id
+                "[Surtidor {}] Ocupado → encolando tarjeta {} (monto {}).",
+                self.id, msg.tarjeta_id, msg.monto
             );
-
             self.cola_espera.push_back((msg.tarjeta_id, msg.monto));
             return;
         }
@@ -145,24 +163,24 @@ impl Surtidor {
         };
 
         println!(
-            "[Surtidor {}] Iniciando carga para tarjeta {}...",
-            self.id, tarjeta_id
+            "[Surtidor {}] Iniciando carga para tarjeta {} (monto {}).",
+            self.id, tarjeta_id, monto
         );
 
-        let estacion = self.estacion.clone();
-        let this = ctx.address();
-        let venta_clone = venta.clone();
+        let estacion_addr = self.estacion.clone();
+        let this_addr = ctx.address();
+        let venta_para_estacion = venta.clone();
 
         // Simulación de carga: 2 segundos
         ctx.run_later(Duration::from_secs(2), move |act, _ctx| {
             // Notificar carga completa a la estación
-            estacion.do_send(CargaCompleta {
+            estacion_addr.do_send(CargaCompleta {
                 surtidor_id: act.id,
-                venta: venta_clone.clone(),
+                venta: venta_para_estacion.clone(),
             });
 
             // Registrar en historial
-            act.cola_terminados.push(venta_clone);
+            act.cola_terminados.push(venta_para_estacion.clone());
 
             println!(
                 "[Surtidor {}] Carga finalizada. Total completadas: {}",
@@ -176,15 +194,16 @@ impl Surtidor {
             // Procesar siguiente en cola (si lo hay)
             if let Some((next_tarjeta, next_monto)) = act.cola_espera.pop_front() {
                 println!(
-                    "[Surtidor {}] Procesando siguiente tarjeta {} en la cola.",
-                    act.id, next_tarjeta
+                    "[Surtidor {}] Procesando siguiente tarjeta {} en la cola (monto {}).",
+                    act.id, next_tarjeta, next_monto
                 );
 
-                this.do_send(VentaAutorizada {
+                // Ya estaba autorizada: reenviamos mensaje interno al mismo actor
+                this_addr.do_send(VentaAutorizada {
                     surtidor_id: act.id,
                     tarjeta_id: next_tarjeta,
                     monto: next_monto,
-                    autorizada: true, // ya fue autorizada antes
+                    autorizada: true,
                 });
             }
         });
