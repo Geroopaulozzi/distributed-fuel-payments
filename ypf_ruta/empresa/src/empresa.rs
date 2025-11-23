@@ -55,6 +55,7 @@ pub struct OrdenarCargaCombustible {
 }
 
 // ================== Actor Empresa ==================
+#[derive(Debug)]
 pub struct Empresa {
     pub empresa_id: u64,
     pub nombre: String,
@@ -167,70 +168,88 @@ impl Actor for Empresa {
 
 // ================== Handler TCP ==================
 impl Handler<TcpLine> for Empresa {
-    type Result = Option<String>;
+    type Result = ();
 
-    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
-        let line = msg.0.trim();
+    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) {
+        let line = msg.0.trim().to_string();
+        println!("[Empresa] TCP recibido: '{}'", line);
+
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() { return; }
-
-        match parts[0].to_uppercase().as_str() {
-            "PRINT" => ctx.address().do_send(PrintState),
-            "CONSULTAR_EMPRESA" => ctx.address().do_send(ConsultarSaldoEmpresa),
-            "CONSULTAR_TARJETA" if parts.len() >= 2 => {
-                match parts[1].parse::<u64>() {
-                    Ok(tid) => ctx.address().do_send(ConsultarSaldoTarjeta { tarjeta_id: tid }),
-                    Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
-                }
-            }
-            "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 2 => {
-                if let Ok(n) = parts[1].parse::<u64>() {
-                    ctx.address().do_send(CambiarLimiteEmpresa { nuevo_limite: n });
-                }
-            }
-            "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
-                match parts[1].parse::<u64>() {
-                    Ok(tid) => {
-                        if let Ok(n) = parts[2].parse::<u64>() {
-                            ctx.address().do_send(CambiarLimiteTarjeta { tarjeta_id: tid, nuevo_limite: n });
-                        } else {
-                            println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: nuevo_limite inválido: {}", self.empresa_id, parts[2]);
-                        }
-                    }
-                    Err(_) => println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
-                }
-            }
-            "TCP" if parts.len() >= 3 => {
-                let host = parts[1].to_string();
-                let mensaje = parts[2..].join(" ");
-                ctx.address().do_send(SendTcp { host, line: mensaje });
-            }
-            "CARGAR_VEHICULO" if parts.len() >= 5 => {
-                // Formato esperado: CARGAR_VEHICULO <host> <surtidor_id> <tarjeta_id> <monto>
-                let host = parts[1].to_string();
-                if let Ok(surtidor_id) = parts[2].parse::<u64>() {
-                    if let Ok(tarjeta_id_num) = parts[3].parse::<u64>() {
-                        if let Ok(monto) = parts[4].parse::<u64>() {
-                            // La estación espera: NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
-                            let line = format!("NUEVO_VEHICULO {} {} {}", surtidor_id, tarjeta_id_num, monto);
-                            ctx.address().do_send(SendTcp { host, line });
-                        } else {
-                            println!("[Empresa {}] monto inválido en CARGAR_VEHICULO", self.empresa_id);
-                        }
-                    } else {
-                        println!("[Empresa {}] tarjeta_id inválido en CARGAR_VEHICULO", self.empresa_id);
-                    }
-                } else {
-                    println!("[Empresa {}] surtidor_id inválido en CARGAR_VEHICULO", self.empresa_id);
-                }
-            }
-            _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
+        if parts.is_empty() {
+            return;
         }
 
-        // No TCP response by default
-        None
+        match parts[0] {
+            "SET_LIMITE_EMPRESA" => {
+                if parts.len() < 3 {
+                    println!("[Empresa] Uso: SET_LIMITE_EMPRESA <empresa_id> <limite>");
+                    return;
+                }
+
+                let empresa_id = parts[1].to_string();
+                let limite = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        println!("[Empresa] límite inválido '{}'", parts[2]);
+                        return;
+                    }
+                };
+
+                println!(
+                    "[Empresa] (TCP) Solicitud de cambio límite empresa {} a {}",
+                    empresa_id, limite
+                );
+
+                // ACÁ va la lógica real de tu TP
+                // Podés hacer:
+                //  -> enviar por TCP al shard
+                //  -> persistir local
+                //  -> ignorar (si todavía no tenés esa parte implementada)
+
+            }
+
+            "SET_LIMITE_TARJETA" => {
+                if parts.len() < 3 {
+                    println!("[Empresa] Uso: SET_LIMITE_TARJETA <tarjeta_id> <limite>");
+                    return;
+                }
+
+                let tarjeta_id = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        println!("[Empresa] tarjeta_id inválido '{}'", parts[1]);
+                        return;
+                    }
+                };
+
+                let limite = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        println!("[Empresa] límite inválido '{}'", parts[2]);
+                        return;
+                    }
+                };
+
+                println!(
+                    "[Empresa] (TCP) Solicitud de cambio límite tarjeta {} a {}",
+                    tarjeta_id, limite
+                );
+
+                // igual que arriba: implementar luego
+            }
+
+            "PRINT" => {
+                println!("[Empresa] Estado actual: {:?}", self);
+            }
+
+            _ => {
+                println!("[Empresa] Comando TCP desconocido '{}'", line);
+            }
+        }
     }
 }
+
+
 
 // ================== Handlers Lógicos ==================
 impl Handler<PrintState> for Empresa {
