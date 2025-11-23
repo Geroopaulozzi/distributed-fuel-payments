@@ -56,15 +56,16 @@ pub struct OrdenarCargaCombustible {
 
 // ================== Actor Empresa ==================
 pub struct Empresa {
-    pub empresa_id: String,
+    pub empresa_id: u64,
     pub nombre: String,
     pub limite_empresa: u64,
     pub tarjetas: HashMap<String, TarjetaInfo>,
+    pub estaciones: Vec<String>,
 }
 
 impl Empresa {
     pub fn new(
-        empresa_id: String,
+        empresa_id: u64,
         nombre: String,
         limite_empresa: u64,
         tarjetas: HashMap<String, TarjetaInfo>,
@@ -74,16 +75,18 @@ impl Empresa {
             nombre,
             limite_empresa,
             tarjetas,
+            estaciones: Vec::new(),
         }
     }
 
     pub fn start_from_json(json: &str) -> Result<Empresa, serde_json::Error> {
         #[derive(Deserialize)]
         struct EmpresaConfig {
-            empresa_id: String,
+            empresa_id: u64,
             nombre: String,
             limite_empresa: u64,
             tarjetas: Vec<TarjetaInfo>,
+            estaciones: Option<Vec<String>>,
         }
 
         let cfg: EmpresaConfig = serde_json::from_str(json)?;
@@ -98,6 +101,7 @@ impl Empresa {
             nombre: cfg.nombre,
             limite_empresa: cfg.limite_empresa,
             tarjetas: tarjetas_map,
+            estaciones: cfg.estaciones.unwrap_or_default(),
         })
     }
 
@@ -136,7 +140,8 @@ impl Actor for Empresa {
         Self::spawn_terminal_reader(ctx.address().recipient());
 
         // Host TCP donde escuchará
-        let listener_host = "127.0.0.1:4300".to_string();
+        let port = 4300u16.saturating_add(self.empresa_id as u16);
+        let listener_host = format!("127.0.0.1:{}", port);
 
         // Lanza el listener igual que Estacion
         let _ = ypf_tcp::spawn_listener(listener_host, ctx.address().recipient());
@@ -196,21 +201,37 @@ impl Handler<PrintState> for Empresa {
 impl Handler<CambiarLimiteEmpresa> for Empresa {
     type Result = ();
 
-    fn handle(&mut self, msg: CambiarLimiteEmpresa, _ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: CambiarLimiteEmpresa, ctx: &mut Context<Self>) {
         self.limite_empresa = msg.nuevo_limite;
         println!("[Empresa {}] Nuevo límite empresa = {}", self.empresa_id, msg.nuevo_limite);
+
+        // Notificar a las estaciones conocidas vía TCP
+        let line = format!("CAMBIAR_LIMITE_EMPRESA {} {}", self.empresa_id, msg.nuevo_limite);
+        for host in self.estaciones.clone().into_iter() {
+            ctx.address().do_send(SendTcp { host, line: line.clone() });
+        }
     }
 }
 
+
+
+// Al cambiar el límite de una tarjeta, también notificar a las estaciones vía TCP
 impl Handler<CambiarLimiteTarjeta> for Empresa {
     type Result = ();
 
-    fn handle(&mut self, msg: CambiarLimiteTarjeta, _ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: CambiarLimiteTarjeta, ctx: &mut Context<Self>) {
+        // Actualizar estado local si existe
         if let Some(t) = self.tarjetas.get_mut(&msg.tarjeta_id) {
             t.limite_individual = msg.nuevo_limite;
             println!("[Empresa {}] Nuevo límite tarjeta {} = {}", self.empresa_id, msg.tarjeta_id, msg.nuevo_limite);
         } else {
             println!("[Empresa {}] Tarjeta {} no encontrada", self.empresa_id, msg.tarjeta_id);
+        }
+
+        // Enviar a estaciones conocidas
+        let line = format!("CAMBIAR_LIMITE_TARJETA {} {}", msg.tarjeta_id, msg.nuevo_limite);
+        for host in self.estaciones.clone().into_iter() {
+            ctx.address().do_send(SendTcp { host, line: line.clone() });
         }
     }
 }

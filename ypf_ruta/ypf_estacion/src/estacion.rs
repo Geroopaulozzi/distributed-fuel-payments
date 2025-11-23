@@ -155,6 +155,25 @@ impl Handler<TcpLine> for Estacion {
 
             "PRINT" => println!("[Estación {}] PRINT: {:?}", self.id, self.limites_tarjetas),
 
+            "CAMBIAR_LIMITE_EMPRESA" => {
+                // Formato: CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
+                if parts.len() < 3 { return; }
+                let empresa_id = parts[1].to_string();
+                if let Ok(nuevo) = parts[2].parse::<u64>() {
+                    ctx.address().do_send(ActualizarLimiteEmpresa { empresa_id, nuevo_limite: nuevo });
+                }
+            }
+
+            "CAMBIAR_LIMITE_TARJETA" => {
+                // Formato: CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
+                if parts.len() < 3 { return; }
+                if let Ok(tid) = parts[1].parse::<u64>() {
+                    if let Ok(nuevo) = parts[2].parse::<u64>() {
+                        ctx.address().do_send(ActualizarLimiteTarjeta { tarjeta_id: tid, nuevo_limite: nuevo });
+                    }
+                }
+            }
+
             "SUBIR_PENDIENTES" => ctx.address().do_send(SubirVentasPendientes),
 
             _ => println!("[Estación {}] comando TCP desconocido: '{}'", self.id, line),

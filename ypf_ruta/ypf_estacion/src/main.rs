@@ -5,7 +5,14 @@ use ypf_estacion::estacion::Estacion;
 async fn main() {
     println!("Iniciando sistema de Estación YPF Ruta...");
 
-    let _estacion = Estacion::new(1, 1000).start();
+    // Leer id de estación desde argumento de línea de comandos (primer argumento).
+    // Uso: `cargo run -- <id>` o ejecutar binario con el id como primer arg.
+    let args: Vec<String> = std::env::args().collect();
+    let id: u64 = args.get(1)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1);
+
+    let _estacion = Estacion::new(id, 1000).start();
 
     // mantener proceso vivo hasta Ctrl+C
     println!("Estación lista. Presiona Ctrl+C para salir.");
