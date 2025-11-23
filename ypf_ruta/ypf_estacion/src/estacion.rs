@@ -169,30 +169,28 @@ impl Handler<TcpLine> for Estacion {
 
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
-            return;
-            // no TCP response, default ACK
-            None
+            // nothing to do; spawn_listener will send default ACK
+            return None;
         }
 
         match parts[0] {
             // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
             "NUEVO_VEHICULO" => {
                 if parts.len() < 4 {
-                    return;
+                    return None;
                 }
                 let surtidor_id = match parts[1].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => return,
+                    Err(_) => return None,
                 };
                 let tarjeta_id = match parts[2].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => return,
+                    Err(_) => return None,
                 };
                 let monto = match parts[3].parse::<u64>() {
                     Ok(v) => v,
-                    Err(_) => return,
+                    Err(_) => return None,
                 };
-                println!("[Estación {}] Enviando a sí misma NuevoVehiculo(surtidor={}, tarjeta={}, monto={})", self.id, surtidor_id, tarjeta_id, monto);
                 ctx.address().do_send(NuevoVehiculo {
                     surtidor_id,
                     tarjeta_id,
@@ -203,7 +201,7 @@ impl Handler<TcpLine> for Estacion {
             // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
             "CAMBIAR_LIMITE_EMPRESA" => {
                 if parts.len() < 3 {
-                    return;
+                    return None;
                 }
                 let empresa_id = parts[1].to_string();
                 if let Ok(nuevo) = parts[2].parse::<u64>() {
@@ -217,7 +215,7 @@ impl Handler<TcpLine> for Estacion {
             // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
             "CAMBIAR_LIMITE_TARJETA" => {
                 if parts.len() < 3 {
-                    return;
+                    return None;
                 }
                 if let Ok(tid) = parts[1].parse::<u64>() {
                     if let Ok(nuevo) = parts[2].parse::<u64>() {
@@ -247,6 +245,8 @@ impl Handler<TcpLine> for Estacion {
                 );
             }
         }
+
+        None
     }
 }
 

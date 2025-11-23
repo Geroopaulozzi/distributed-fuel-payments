@@ -117,115 +117,7 @@ impl Actor for Shard {
         println!("[Shard] Iniciado con rol: {:?}", self.role);
 
         let listen_addr = "127.0.0.1:4000".to_string();
-        let addr = ctx.address();
-
-        tokio::spawn(async move {
-            let listener = match TcpListener::bind(&listen_addr).await {
-                Ok(l) => {
-                    println!("[Shard TCP] Listening on {}", listen_addr);
-                    l
-                }
-                Err(e) => {
-                    eprintln!("[Shard TCP] Bind error {}: {}", listen_addr, e);
-                    return;
-                }
-            };
-
-            loop {
-                let (socket, peer) = match listener.accept().await {
-                    Ok(x) => x,
-                    Err(e) => {
-                        eprintln!("[Shard TCP] Accept error: {}", e);
-                        continue;
-                    }
-                };
-
-                let addr_clone = addr.clone();
-
-                tokio::spawn(async move {
-                    let (read_half, mut write_half) = socket.into_split();
-                    let mut reader = BufReader::new(read_half);
-                    let mut line = String::new();
-
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line).await {
-                            Ok(0) => {
-                                println!("[Shard TCP] Connection closed: {}", peer);
-                                break;
-                            }
-                            Ok(_) => {
-                                let clean = line.trim_end_matches(&['\r','\n'][..]).to_string();
-                                // Procesar comandos síncronamente consultando al actor
-                                let parts: Vec<&str> = clean.split_whitespace().collect();
-                                if parts.is_empty() {
-                                    let _ = write_half.write_all(b"ERR empty\n").await;
-                                    let _ = write_half.flush().await;
-                                    continue;
-                                }
-
-                                match parts[0].to_uppercase().as_str() {
-                                    "QUERY" if parts.len() >= 2 => {
-                                        match parts[1].parse::<u64>() {
-                                            Ok(emp_id) => {
-                                                // Enviar mensaje al actor y esperar respuesta
-                                                match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
-                                                    Ok(resp) => {
-                                                        // Formatear respuesta: devolver empresa_total y saldos JSON
-                                                        let saldos_json = match serde_json::to_string(&resp.saldos_tarjetas) {
-                                                            Ok(j) => j,
-                                                            Err(_) => "{}".to_string(),
-                                                        };
-                                                        let out = format!("OK {} {}\n", resp.empresa_total, saldos_json);
-                                                        let _ = write_half.write_all(out.as_bytes()).await;
-                                                    }
-                                                    Err(e) => {
-                                                        let _ = write_half.write_all(format!("ERR actor_send {}\n", e).as_bytes()).await;
-                                                    }
-                                                }
-                                            }
-                                            Err(_) => {
-                                                let _ = write_half.write_all(format!("ERR empresa_id inválido: {}\n", parts[1]).as_bytes()).await;
-                                            }
-                                        }
-                                    }
-                                    "UPDATE" if parts.len() >= 4 => {
-                                        match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
-                                            (Ok(emp_id), Ok(tar_id)) => {
-                                                if let Ok(monto) = parts[3].parse::<u64>() {
-                                                    match addr_clone.send(UpdateSpending { empresa_id: emp_id, tarjeta_id: tar_id, monto }).await {
-                                                        Ok(res) => {
-                                                            let out = format!("OK {} {}\n", res.empresa_total, res.tarjeta_total);
-                                                            let _ = write_half.write_all(out.as_bytes()).await;
-                                                        }
-                                                        Err(e) => {
-                                                            let _ = write_half.write_all(format!("ERR actor_send {}\n", e).as_bytes()).await;
-                                                        }
-                                                    }
-                                                } else {
-                                                    let _ = write_half.write_all(format!("ERR monto inválido: {}\n", parts[3]).as_bytes()).await;
-                                                }
-                                            }
-                                            (Err(_), _) => { let _ = write_half.write_all(format!("ERR empresa_id inválido: {}\n", parts[1]).as_bytes()).await; }
-                                            (_, Err(_)) => { let _ = write_half.write_all(format!("ERR tarjeta_id inválido: {}\n", parts[2]).as_bytes()).await; }
-                                        }
-                                    }
-                                    _ => {
-                                        let _ = write_half.write_all(format!("ERR comando desconocido: {}\n", clean).as_bytes()).await;
-                                    }
-                                }
-
-                                let _ = write_half.flush().await;
-                            }
-                            Err(e) => {
-                                eprintln!("[Shard TCP] Read error {}: {}", peer, e);
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-        });
+        spawn_listener(listen_addr, ctx.address().recipient());
     }
 }
 
@@ -261,12 +153,12 @@ impl Handler<QueryEmpresa> for Shard {
 }
 
 impl Handler<TcpLine> for Shard {
-    type Result = ();
+    type Result = Option<String>;
 
-    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) -> Self::Result {
         println!("[Shard] tcp recibido: {}", msg.0);
         let parts: Vec<&str> = msg.0.split_whitespace().collect();
-        if parts.is_empty() { return; }
+        if parts.is_empty() { return None; }
 
         match parts[0] {
             "UPDATE" if parts.len() >= 4 => {
@@ -291,12 +183,44 @@ impl Handler<TcpLine> for Shard {
                         let saldos = self.gastos.get(&emp_id).cloned().unwrap_or_default();
                         let empresa_total: u64 = saldos.values().copied().sum();
                         println!("[Shard] QUERY empresa_id={} total={} saldos={:?}", emp_id, empresa_total, saldos);
+                        return Some(format!("QUERY_RESP empresa_id={} total={} saldos={:?}", emp_id, empresa_total, saldos));
                     }
                     Err(_) => println!("[Shard] QUERY empresa_id inválido: {}", parts[1]),
                 }
             }
 
+            // CONSULTAR_EMPRESA <empresa_id>
+            "CONSULTAR_EMPRESA" if parts.len() >= 2 => {
+                match parts[1].parse::<u64>() {
+                    Ok(emp_id) => {
+                        let saldos = self.gastos.get(&emp_id).cloned().unwrap_or_default();
+                        let empresa_total: u64 = saldos.values().copied().sum();
+                        // Devolver una respuesta legible al cliente TCP
+                        let resp = format!("CONSULTAR_EMPRESA_RESP empresa_id={} total={} saldos={:?}", emp_id, empresa_total, saldos);
+                        println!("[Shard] CONSULTAR_EMPRESA_RESP empresa_id={} total={} saldos={:?}", emp_id, empresa_total, saldos);
+                        return Some(resp);
+                    }
+                    Err(_) => println!("[Shard] CONSULTAR_EMPRESA empresa_id inválido: {}", parts[1]),
+                }
+            }
+
+            // CONSULTAR_TARJETA <empresa_id> <tarjeta_id>
+            "CONSULTAR_TARJETA" if parts.len() >= 3 => {
+                match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                    (Ok(emp_id), Ok(tar_id)) => {
+                        let saldos = self.gastos.get(&emp_id).cloned().unwrap_or_default();
+                        let tarjeta_saldo: u64 = saldos.get(&tar_id).copied().unwrap_or(0);
+                        let resp = format!("CONSULTAR_TARJETA_RESP empresa_id={} tarjeta_id={} saldo={}", emp_id, tar_id, tarjeta_saldo);
+                        println!("[Shard] CONSULTAR_TARJETA_RESP empresa_id={} tarjeta_id={} saldo={}", emp_id, tar_id, tarjeta_saldo);
+                        return Some(resp);
+                    }
+                    (Err(_), _) => println!("[Shard] CONSULTAR_TARJETA empresa_id inválido: {}", parts[1]),
+                    (_, Err(_)) => println!("[Shard] CONSULTAR_TARJETA tarjeta_id inválido: {}", parts[2]),
+                }
+            }
             _ => println!("[Shard] comando TCP desconocido: {}", msg.0),
         }
+
+        None
     }
 }

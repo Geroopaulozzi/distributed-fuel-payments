@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 #[derive(Message, Clone)]
-#[rtype(result = "()")]
+#[rtype(result = "Option<String>")]
 pub struct TcpLine(pub String);
 
 /// Actor-safe handler de líneas TCP
@@ -53,17 +53,37 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                         Ok(_) => {
                             let clean = line.trim_end_matches(&['\r','\n'][..]).to_string();
 
-                            // Enviar al actor
-                            let _ = dest_clone.do_send(TcpLine(clean.clone()));
-
-                            // responder ACK
-                            if let Err(e) = write_half.write_all(b"ACK\n").await {
-                                eprintln!("[TCP] ACK error {}: {}", peer, e);
-                                break;
-                            }
-                            if let Err(e) = write_half.flush().await {
-                                eprintln!("[TCP] Flush error {}: {}", peer, e);
-                                break;
+                            // Enviar al actor y esperar respuesta opcional
+                            let recipient = (*dest_clone).clone();
+                            match recipient.send(TcpLine(clean.clone())).await {
+                                Ok(Some(resp)) => {
+                                    if let Err(e) = write_half.write_all(format!("{}\n", resp).as_bytes()).await {
+                                        eprintln!("[TCP] Write response error {}: {}", peer, e);
+                                        break;
+                                    }
+                                    if let Err(e) = write_half.flush().await {
+                                        eprintln!("[TCP] Flush error {}: {}", peer, e);
+                                        break;
+                                    }
+                                }
+                                Ok(None) => {
+                                    // responder ACK
+                                    if let Err(e) = write_half.write_all(b"ACK\n").await {
+                                        eprintln!("[TCP] ACK error {}: {}", peer, e);
+                                        break;
+                                    }
+                                    if let Err(e) = write_half.flush().await {
+                                        eprintln!("[TCP] Flush error {}: {}", peer, e);
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("[TCP] Mailbox send error {}: {}", peer, e);
+                                    // try to ACK anyway
+                                    let _ = write_half.write_all(b"ACK\n").await;
+                                    let _ = write_half.flush().await;
+                                    break;
+                                }
                             }
                         }
                         Err(e) => {
