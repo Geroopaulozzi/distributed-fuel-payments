@@ -169,7 +169,8 @@ impl Handler<TcpLine> for Estacion {
 
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
-            return;
+            // nothing to do; spawn_listener will send default ACK
+            return None;
         }
 
         match parts[0] {
@@ -177,14 +178,14 @@ impl Handler<TcpLine> for Estacion {
             "NUEVO_VEHICULO" => {
                 if parts.len() < 4 {
                     eprintln!("[Estación {}] NUEVO_VEHICULO requiere 3 parámetros", self.id);
-                    return;
+                    return None;
                 }
 
                 let surtidor_id = match parts[1].parse::<u64>() {
                     Ok(v) => v,
                     Err(_) => {
                         eprintln!("[Estación {}] surtidor_id inválido: '{}'", self.id, parts[1]);
-                        return;
+                        return None;
                     }
                 };
 
@@ -192,7 +193,7 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => {
                         eprintln!("[Estación {}] tarjeta_id inválido: '{}'", self.id, parts[2]);
-                        return;
+                        return None;
                     }
                 };
 
@@ -200,7 +201,7 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => {
                         eprintln!("[Estación {}] monto inválido: '{}'", self.id, parts[3]);
-                        return;
+                        return None;
                     }
                 };
 
@@ -215,7 +216,7 @@ impl Handler<TcpLine> for Estacion {
             "CAMBIAR_LIMITE_EMPRESA" => {
                 if parts.len() < 3 {
                     eprintln!("[Estación {}] CAMBIAR_LIMITE_EMPRESA requiere 2 parámetros", self.id);
-                    return;
+                    return None;
                 }
 
                 let empresa_id = parts[1].to_string();
@@ -233,7 +234,7 @@ impl Handler<TcpLine> for Estacion {
             "CAMBIAR_LIMITE_TARJETA" => {
                 if parts.len() < 3 {
                     eprintln!("[Estación {}] CAMBIAR_LIMITE_TARJETA requiere 2 parámetros", self.id);
-                    return;
+                    return None;
                 }
 
                 if let Ok(tid) = parts[1].parse::<u64>() {
@@ -278,6 +279,8 @@ impl Handler<TcpLine> for Estacion {
                 );
             }
         }
+
+        None
     }
 }
 

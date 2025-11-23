@@ -175,11 +175,46 @@ impl Handler<TcpLine> for Empresa {
         println!("[Empresa] TCP recibido: '{}'", line);
 
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() {
-            return;
-        }
 
-        match parts[0] {
+        if parts.is_empty() { return None; }
+
+        match parts[0].to_uppercase().as_str() {
+            "PRINT" => ctx.address().do_send(PrintState),
+            "CONSULTAR_EMPRESA" => {
+                // Si se pasa un host: CONSULTAR_EMPRESA <host>
+                // entonces delegamos al shard vía TCP: enviamos `CONSULTAR_EMPRESA <empresa_id>`
+                if parts.len() >= 2 {
+                    let host = parts[1].to_string();
+                    let line = format!("CONSULTAR_EMPRESA {}", self.empresa_id);
+                    ctx.address().do_send(SendTcp { host, line });
+                } else {
+                    // Sin host, comportamiento local (imprimir estado)
+                    ctx.address().do_send(ConsultarSaldoEmpresa);
+                }
+            }
+            "CONSULTAR_TARJETA" => {
+                // Soporta dos formas:
+                // - Local:  CONSULTAR_TARJETA <tarjeta_id>
+                // - Remota: CONSULTAR_TARJETA <host> <tarjeta_id>
+                if parts.len() >= 3 {
+                    // Remota: parts[1]=host, parts[2]=tarjeta_id
+                    let host = parts[1].to_string();
+                    match parts[2].parse::<u64>() {
+                        Ok(tid) => {
+                            let line = format!("CONSULTAR_TARJETA {} {}", self.empresa_id, tid);
+                            ctx.address().do_send(SendTcp { host, line });
+                        }
+                        Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[2]),
+                    }
+                } else if parts.len() >= 2 {
+                    // Local: parts[1]=tarjeta_id
+                    match parts[1].parse::<u64>() {
+                        Ok(tid) => ctx.address().do_send(ConsultarSaldoTarjeta { tarjeta_id: tid }),
+                        Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
+                    }
+                } else {
+                    println!("[Empresa {}] CONSULTAR_TARJETA: formato inválido", self.empresa_id);
+                }
             "SET_LIMITE_EMPRESA" => {
                 if parts.len() < 3 {
                     println!("[Empresa] Uso: SET_LIMITE_EMPRESA <empresa_id> <limite>");
@@ -246,6 +281,9 @@ impl Handler<TcpLine> for Empresa {
                 println!("[Empresa] Comando TCP desconocido '{}'", line);
             }
         }
+
+        // No response by default
+        None
     }
 }
 
