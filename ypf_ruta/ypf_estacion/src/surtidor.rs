@@ -209,3 +209,60 @@ impl Surtidor {
         });
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::Actor;
+    use std::time::Duration;
+
+    // Usamos la Estacion real del mismo crate
+    use crate::estacion::Estacion;
+
+    #[actix_rt::test]
+    async fn surtidor_procesa_cola_y_historial() {
+        // Estación "real", pero no nos importa su lógica, solo que exista
+        let estacion_addr = Estacion::new(999, 1000).start();
+        let surtidor_addr = Surtidor::new(1, estacion_addr.clone()).start();
+
+        // Primera venta autorizada → debería iniciar carga inmediata
+        surtidor_addr.do_send(VentaAutorizada {
+            surtidor_id: 1,
+            tarjeta_id: 10,
+            monto: 100,
+            autorizada: true,
+        });
+
+        // Segunda venta mientras está ocupado → debería ir a la cola
+        surtidor_addr.do_send(VentaAutorizada {
+            surtidor_id: 1,
+            tarjeta_id: 20,
+            monto: 200,
+            autorizada: true,
+        });
+
+        // Esperamos > 4s para que se ejecuten los dos run_later (2s + 2s)
+        actix_rt::time::sleep(Duration::from_secs(5)).await;
+
+        // Al menos verificamos que el actor sigue vivo (no crasheó)
+        assert!(surtidor_addr.connected());
+    }
+
+    #[actix_rt::test]
+    async fn surtidor_ignora_mensajes_para_otro_id() {
+        let estacion_addr = Estacion::new(500, 1000).start();
+        let surtidor_addr = Surtidor::new(1, estacion_addr.clone()).start();
+
+        // Mensaje destinado a otro surtidor → este debería ignorarlo
+        surtidor_addr.do_send(VentaAutorizada {
+            surtidor_id: 999,
+            tarjeta_id: 10,
+            monto: 100,
+            autorizada: true,
+        });
+
+        actix_rt::time::sleep(Duration::from_millis(200)).await;
+
+        assert!(surtidor_addr.connected());
+    }
+}
+

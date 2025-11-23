@@ -383,3 +383,62 @@ impl Handler<SubirVentasPendientes> for Estacion {
         self.buffer_offline.clear();
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn estacion_base() -> Estacion {
+        let mut est = Estacion::new(1, 1_000); // limite_empresa_default = 1000
+        est
+    }
+
+    #[test]
+    fn autorizar_local_falla_si_supera_limite_tarjeta() {
+        let mut est = estacion_base();
+        // tarjeta 10: límite 500, saldo actual 400
+        est.limites_tarjetas.insert(10, 500);
+        est.saldos_tarjetas.insert(10, 400);
+
+        // 400 + 200 > 500 → debería rechazar
+        assert_eq!(est.autorizar_local(&10, 200), false);
+        // 400 + 50 <= 500 → debería aceptar
+        assert_eq!(est.autorizar_local(&10, 50), true);
+    }
+
+    #[test]
+    fn autorizar_local_respeta_limite_empresa() {
+        let mut est = estacion_base();
+        // tarjeta 20 de empresa "ABC"
+        est.tarjeta_empresa.insert(20, "ABC".to_string());
+        est.limites_tarjetas.insert(20, 10_000); // límite de tarjeta muy grande
+        est.saldos_tarjetas.insert(20, 0);
+
+        // límite empresa 1000, saldo 900
+        est.limites_empresas.insert("ABC".to_string(), 1000);
+        est.saldos_empresa.insert("ABC".to_string(), 900);
+
+        // 900 + 200 > 1000 → NO autorizado
+        assert_eq!(est.autorizar_local(&20, 200), false);
+        // 900 + 50 <= 1000 → autorizado
+        assert_eq!(est.autorizar_local(&20, 50), true);
+    }
+
+    #[test]
+    fn registrar_tarjeta_actualiza_mapas_correctamente() {
+        let mut est = estacion_base();
+
+        let msg = RegistrarTarjeta {
+            tarjeta_id: 99,
+            empresa_id: "EMP".to_string(),
+            limite_individual: 700,
+            saldo_local: 123,
+        };
+
+        // Llamamos directamente al handler (sin actor)
+        Estacion::handle(&mut est, msg, &mut actix::Context::<Estacion>::new());
+
+        assert_eq!(est.tarjeta_empresa.get(&99).unwrap(), "EMP");
+        assert_eq!(est.limites_tarjetas.get(&99).copied().unwrap(), 700);
+        assert_eq!(est.saldos_tarjetas.get(&99).copied().unwrap(), 123);
+    }
+}

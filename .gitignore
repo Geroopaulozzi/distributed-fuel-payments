@@ -32,3 +32,6 @@ Cargo.lock
 *.tar
 *.tar.gz
 .idea/2025-2c-tp-grupal-mientras-true.iml
+ypf_ruta/target/.rustc_info.json
+ypf_ruta/target/.rustc_info.json
+.idea/2025-2c-tp-grupal-mientras-true.iml
