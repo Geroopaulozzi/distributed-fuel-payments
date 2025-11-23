@@ -61,18 +61,10 @@ pub struct RegistrarTarjeta {
     pub saldo_local: u64,
 }
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct RegistrarTarjeta {
-    pub tarjeta_id: TarjetaId,
-    pub empresa_id: String,
-    pub limite_individual: u64,
-    pub saldo_local: u64,
-}
-
 // ======================================
 //               ESTACIÓN
 // ======================================
+
 pub struct Estacion {
     pub id: EstacionId,
     pub conexion: Conexion,
@@ -130,7 +122,9 @@ impl Estacion {
             .copied()
             .unwrap_or(0);
 
-        if saldo_tarj + monto > limite_tarj { return false; }
+        if saldo_tarj + monto > limite_tarj {
+            return false;
+        }
 
         if let Some(emp_id) = self.tarjeta_empresa.get(tarjeta_id) {
             let limite_emp = self
@@ -164,56 +158,98 @@ impl Actor for Estacion {
     }
 }
 
-
-
 // ================== Handler TCP ==================
+
 impl Handler<TcpLine> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) {
         let line = msg.0.trim().to_string();
+        println!("[Estación {}] TCP recibido: '{}'", self.id, line);
+
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() { return; }
+        if parts.is_empty() {
+            return;
+        }
 
         match parts[0] {
+            // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
             "NUEVO_VEHICULO" => {
-                if parts.len() < 4 { return; }
-                let surtidor_id = parts[1].parse::<u64>().unwrap_or(0);
-                let tarjeta_id = parts[2].parse::<u64>().unwrap_or(0);
-                let monto = parts[3].parse::<u64>().unwrap_or(0);
+                if parts.len() < 4 {
+                    return;
+                }
+                let surtidor_id = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+                let tarjeta_id = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+                let monto = match parts[3].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
 
-                ctx.address().do_send(NuevoVehiculo { surtidor_id, tarjeta_id, monto });
+                ctx.address().do_send(NuevoVehiculo {
+                    surtidor_id,
+                    tarjeta_id,
+                    monto,
+                });
             }
 
-            "PRINT" => println!("[Estación {}] PRINT: {:?}", self.id, self.limites_tarjetas),
-
+            // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
             "CAMBIAR_LIMITE_EMPRESA" => {
-                // Formato: CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
-                if parts.len() < 3 { return; }
+                if parts.len() < 3 {
+                    return;
+                }
                 let empresa_id = parts[1].to_string();
                 if let Ok(nuevo) = parts[2].parse::<u64>() {
-                    ctx.address().do_send(ActualizarLimiteEmpresa { empresa_id, nuevo_limite: nuevo });
+                    ctx.address().do_send(ActualizarLimiteEmpresa {
+                        empresa_id,
+                        nuevo_limite: nuevo,
+                    });
                 }
             }
 
+            // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
             "CAMBIAR_LIMITE_TARJETA" => {
-                // Formato: CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
-                if parts.len() < 3 { return; }
+                if parts.len() < 3 {
+                    return;
+                }
                 if let Ok(tid) = parts[1].parse::<u64>() {
                     if let Ok(nuevo) = parts[2].parse::<u64>() {
-                        ctx.address().do_send(ActualizarLimiteTarjeta { tarjeta_id: tid, nuevo_limite: nuevo });
+                        ctx.address().do_send(ActualizarLimiteTarjeta {
+                            tarjeta_id: tid,
+                            nuevo_limite: nuevo,
+                        });
                     }
                 }
             }
 
-            "SUBIR_PENDIENTES" => ctx.address().do_send(SubirVentasPendientes),
+            "SUBIR_PENDIENTES" => {
+                ctx.address().do_send(SubirVentasPendientes);
+            }
 
-            _ => println!("[Estación {}] comando TCP desconocido: '{}'", self.id, line),
+            "PRINT" => {
+                println!(
+                    "[Estación {}] PRINT: limites_tarjetas={:?}, limites_empresas={:?}",
+                    self.id, self.limites_tarjetas, self.limites_empresas
+                );
+            }
+
+            _ => {
+                println!(
+                    "[Estación {}] comando TCP desconocido: '{}'",
+                    self.id, line
+                );
+            }
         }
     }
 }
 
 // ================== Handlers LÓGICA ==================
+
 impl Handler<NuevoVehiculo> for Estacion {
     type Result = ();
 
@@ -225,7 +261,10 @@ impl Handler<NuevoVehiculo> for Estacion {
                 monto: msg.monto,
             });
         } else {
-            eprintln!("[Estación {}] Surtidor {} no existe.", self.id, msg.surtidor_id);
+            eprintln!(
+                "[Estación {}] Surtidor {} no existe.",
+                self.id, msg.surtidor_id
+            );
         }
     }
 }
@@ -255,13 +294,19 @@ impl Handler<SurtCargaCompleta> for Estacion {
 
     fn handle(&mut self, msg: SurtCargaCompleta, _ctx: &mut Context<Self>) {
         match self.conexion {
-            Conexion::Online => println!("[Estación {}] Enviando venta online (TODO)", self.id),
+            Conexion::Online => {
+                println!("[Estación {}] Enviando venta online (TODO)", self.id);
+                // acá después hablarás por TCP con el shard
+            }
             Conexion::Offline => {
                 self.buffer_offline.push(msg.venta.clone());
                 if let Some(empresa) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
                     *self.saldos_empresa.entry(empresa.clone()).or_default() += msg.venta.monto;
                 }
-                *self.saldos_tarjetas.entry(msg.venta.tarjeta_id.clone()).or_default() += msg.venta.monto;
+                *self
+                    .saldos_tarjetas
+                    .entry(msg.venta.tarjeta_id)
+                    .or_default() += msg.venta.monto;
             }
         }
     }
@@ -271,8 +316,12 @@ impl Handler<ActualizarLimiteEmpresa> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: ActualizarLimiteEmpresa, _ctx: &mut Context<Self>) {
-        self.limites_empresas.insert(msg.empresa_id.clone(), msg.nuevo_limite);
-        println!("[Estación {}] Nuevo límite empresa '{}' = {}", self.id, msg.empresa_id, msg.nuevo_limite);
+        self.limites_empresas
+            .insert(msg.empresa_id.clone(), msg.nuevo_limite);
+        println!(
+            "[Estación {}] Nuevo límite empresa '{}' = {}",
+            self.id, msg.empresa_id, msg.nuevo_limite
+        );
     }
 }
 
@@ -280,8 +329,12 @@ impl Handler<ActualizarLimiteTarjeta> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: ActualizarLimiteTarjeta, _ctx: &mut Context<Self>) {
-        self.limites_tarjetas.insert(msg.tarjeta_id.clone(), msg.nuevo_limite);
-        println!("[Estación {}] Nuevo límite tarjeta {} = {}", self.id, msg.tarjeta_id, msg.nuevo_limite);
+        self.limites_tarjetas
+            .insert(msg.tarjeta_id, msg.nuevo_limite);
+        println!(
+            "[Estación {}] Nuevo límite tarjeta {} = {}",
+            self.id, msg.tarjeta_id, msg.nuevo_limite
+        );
     }
 }
 
@@ -296,8 +349,10 @@ impl Handler<RegistrarTarjeta> for Estacion {
         self.saldos_tarjetas
             .insert(msg.tarjeta_id, msg.saldo_local);
 
-        println!("[Estación {}] Registrada tarjeta {} → empresa {} (límite {}, saldo {})",
-            self.id, msg.tarjeta_id, msg.empresa_id, msg.limite_individual, msg.saldo_local);
+        println!(
+            "[Estación {}] Registrada tarjeta {} → empresa {} (límite {}, saldo {})",
+            self.id, msg.tarjeta_id, msg.empresa_id, msg.limite_individual, msg.saldo_local
+        );
     }
 }
 
@@ -318,7 +373,13 @@ impl Handler<SubirVentasPendientes> for Estacion {
             println!("[Estación {}] No hay ventas offline pendientes.", self.id);
             return;
         }
-        println!("[Estación {}] Subiendo {} ventas offline...", self.id, self.buffer_offline.len());
+        println!(
+            "[Estación {}] Subiendo {} ventas offline...",
+            self.id,
+            self.buffer_offline.len()
+        );
+
+        // acá después las mandarás por TCP al shard
         self.buffer_offline.clear();
     }
 }
