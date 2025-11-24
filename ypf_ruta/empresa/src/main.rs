@@ -19,7 +19,7 @@ async fn main() {
         }
     };
 
-    let empresa = match Empresa::start_from_json(&json) {
+    let empresa = match Empresa::start_from_json(&json, path) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("Error parseando JSON: {}", e);

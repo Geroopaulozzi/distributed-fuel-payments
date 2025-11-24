@@ -75,6 +75,7 @@ pub struct Empresa {
     pub limite_empresa: u64,
     pub tarjetas: HashMap<u64, TarjetaInfo>,
     pub estaciones: Vec<String>,
+    pub json_path: String,
 }
 
 impl Empresa {
@@ -83,17 +84,20 @@ impl Empresa {
         nombre: String,
         limite_empresa: u64,
         tarjetas: HashMap<u64, TarjetaInfo>,
+        estaciones: Vec<String>,
+        json_path: String,
     ) -> Self {
         Self {
             empresa_id,
             nombre,
             limite_empresa,
             tarjetas,
-            estaciones: Vec::new(),
+            estaciones,
+            json_path,
         }
     }
 
-    pub fn start_from_json(json: &str) -> Result<Empresa, serde_json::Error> {
+    pub fn start_from_json(json: &str, path: &str) -> Result<Empresa, serde_json::Error> {
         #[derive(Deserialize)]
         struct EmpresaConfigRaw {
             empresa_id: u64,
@@ -102,16 +106,13 @@ impl Empresa {
             tarjetas: Vec<RawTarjeta>,
             estaciones: Option<Vec<String>>,
         }
-
         #[derive(Deserialize)]
         struct RawTarjeta {
             tarjeta_id: serde_json::Value,
             limite_individual: u64,
             saldo_local: u64,
         }
-
         let cfg: EmpresaConfigRaw = serde_json::from_str(json)?;
-
         let mut tarjetas_map = HashMap::new();
         for t in cfg.tarjetas.into_iter() {
             let tid = match t.tarjeta_id {
@@ -126,14 +127,46 @@ impl Empresa {
             };
             tarjetas_map.insert(tid, info);
         }
+        Ok(Empresa::new(
+            cfg.empresa_id,
+            cfg.nombre,
+            cfg.limite_empresa,
+            tarjetas_map,
+            cfg.estaciones.unwrap_or_default(),
+            path.to_string(),
+        ))
+    }
 
-        Ok(Empresa {
-            empresa_id: cfg.empresa_id,
-            nombre: cfg.nombre,
-            limite_empresa: cfg.limite_empresa,
-            tarjetas: tarjetas_map,
-            estaciones: cfg.estaciones.unwrap_or_default(),
-        })
+    fn save_to_json(&self) {
+        #[derive(serde::Serialize)]
+        struct RawTarjeta {
+            tarjeta_id: u64,
+            limite_individual: u64,
+            saldo_local: u64,
+        }
+        #[derive(serde::Serialize)]
+        struct EmpresaConfigRaw {
+            empresa_id: u64,
+            nombre: String,
+            limite_empresa: u64,
+            tarjetas: Vec<RawTarjeta>,
+            estaciones: Vec<String>,
+        }
+        let tarjetas: Vec<RawTarjeta> = self.tarjetas.values().map(|t| RawTarjeta {
+            tarjeta_id: t.tarjeta_id,
+            limite_individual: t.limite_individual,
+            saldo_local: t.saldo_local,
+        }).collect();
+        let cfg = EmpresaConfigRaw {
+            empresa_id: self.empresa_id,
+            nombre: self.nombre.clone(),
+            limite_empresa: self.limite_empresa,
+            tarjetas,
+            estaciones: self.estaciones.clone(),
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+            let _ = std::fs::write(&self.json_path, json);
+        }
     }
 
     // ================== Lector de terminal ==================
@@ -434,12 +467,11 @@ impl Handler<ApplyLimiteTarjeta> for Empresa {
         } else {
             println!("[Empresa {}] Tarjeta {} no encontrada en APPLY", self.empresa_id, msg.tarjeta_id);
         }
-
-        // Notificar a las estaciones conocidas vía TCP que el cambio se aplicó
         let line = format!("CAMBIAR_LIMITE_TARJETA {} {}", msg.tarjeta_id, msg.nuevo_limite);
         for host in self.estaciones.clone().into_iter() {
             ctx.address().do_send(SendTcp { host, line: line.clone() });
         }
+        self.save_to_json();
     }
 }
 
@@ -468,16 +500,14 @@ impl Handler<ConsultarSaldoTarjeta> for Empresa {
 
 impl Handler<ApplyLimiteEmpresa> for Empresa {
     type Result = ();
-
     fn handle(&mut self, msg: ApplyLimiteEmpresa, ctx: &mut Context<Self>) {
         self.limite_empresa = msg.nuevo_limite;
         println!("[Empresa {}] Nuevo límite empresa aplicado (COMMIT) = {}", self.empresa_id, msg.nuevo_limite);
-
-        // Notificar a las estaciones conocidas vía TCP que el cambio se aplicó
         let line = format!("CAMBIAR_LIMITE_EMPRESA {} {}", self.empresa_id, msg.nuevo_limite);
         for host in self.estaciones.clone().into_iter() {
             ctx.address().do_send(SendTcp { host, line: line.clone() });
         }
+        self.save_to_json();
     }
 }
 
