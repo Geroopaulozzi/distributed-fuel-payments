@@ -465,11 +465,17 @@ impl Handler<TcpLine> for Estacion {
             "ONLINE" => {
                 self.conexion = Conexion::Online;
                 println!("[Estación {}] Cambiada a modo ONLINE", self.id);
-                return Some("OK_ONLINE".to_string());
-            }
 
-            "SUBIR_PENDIENTES" => {
-                ctx.address().do_send(SubirVentasPendientes);
+                if !self.buffer_offline.is_empty() {
+                    println!(
+                        "[Estación {}] Modo ONLINE: subiendo {} ventas pendientes...",
+                        self.id,
+                        self.buffer_offline.len()
+                    );
+                    ctx.address().do_send(SubirVentasPendientes);
+                }
+
+                return Some("OK_ONLINE".to_string());
             }
 
             "PRINT" => {
