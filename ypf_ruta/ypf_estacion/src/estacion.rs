@@ -456,6 +456,18 @@ impl Handler<TcpLine> for Estacion {
                 }
             }
 
+            "OFFLINE" => {
+                self.conexion = Conexion::Offline;
+                println!("[Estación {}] Cambiada a modo OFFLINE", self.id);
+                return Some("OK_OFFLINE".to_string());
+            }
+
+            "ONLINE" => {
+                self.conexion = Conexion::Online;
+                println!("[Estación {}] Cambiada a modo ONLINE", self.id);
+                return Some("OK_ONLINE".to_string());
+            }
+
             "SUBIR_PENDIENTES" => {
                 ctx.address().do_send(SubirVentasPendientes);
             }
