@@ -359,7 +359,56 @@ impl Handler<TcpLine> for Estacion {
                     self.id, self.limites_tarjetas, self.limites_empresas
                 );
             }
+            "NUEVO_VEHICULO_ANY" => {
+                // Formato: NUEVO_VEHICULO_ANY <tarjeta_id> <monto>
+                if parts.len() < 3 {
+                    eprintln!(
+                        "[Estación {}] NUEVO_VEHICULO_ANY: formato inválido '{}'",
+                        self.id, line
+                    );
+                    return None;
+                }
 
+                let tarjeta_id: TarjetaId = match parts[1].parse() {
+                    Ok(t) => t,
+                    Err(_) => {
+                        eprintln!(
+                            "[Estación {}] NUEVO_VEHICULO_ANY: tarjeta_id inválido: {}",
+                            self.id, parts[1]
+                        );
+                        return None;
+                    }
+                };
+
+                let monto: u64 = match parts[2].parse() {
+                    Ok(m) => m,
+                    Err(_) => {
+                        eprintln!(
+                            "[Estación {}] NUEVO_VEHICULO_ANY: monto inválido: {}",
+                            self.id, parts[2]
+                        );
+                        return None;
+                    }
+                };
+
+                if let Some((&surtidor_id, _addr)) = self.surtidores.iter().next() {
+                    println!(
+                        "[Estación {}] NUEVO_VEHICULO_ANY → usando surtidor {}",
+                        self.id, surtidor_id
+                    );
+
+                    ctx.address().do_send(NuevoVehiculo {
+                        surtidor_id,
+                        tarjeta_id,
+                        monto,
+                    });
+                } else {
+                    eprintln!(
+                        "[Estación {}] NUEVO_VEHICULO_ANY: no hay surtidores configurados",
+                        self.id
+                    );
+                }
+            }
             _ => {
                 println!(
                     "[Estación {}] comando TCP desconocido: '{}'",

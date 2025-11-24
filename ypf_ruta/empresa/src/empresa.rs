@@ -1,6 +1,8 @@
 use actix::prelude::*;
 use std::collections::HashMap;
 use ypf_tcp::{TcpLine, tcp_send};
+use ypf_estacion::estacion::EstacionId;
+
 
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +76,7 @@ pub struct Empresa {
     pub nombre: String,
     pub limite_empresa: u64,
     pub tarjetas: HashMap<u64, TarjetaInfo>,
-    pub estaciones: Vec<String>,
+    pub estaciones: HashMap<EstacionId, String>,
     pub json_path: String,
 }
 
@@ -84,7 +86,7 @@ impl Empresa {
         nombre: String,
         limite_empresa: u64,
         tarjetas: HashMap<u64, TarjetaInfo>,
-        estaciones: Vec<String>,
+        estaciones: HashMap<EstacionId, String>,
         json_path: String,
     ) -> Self {
         Self {
@@ -97,45 +99,89 @@ impl Empresa {
         }
     }
 
+
     pub fn start_from_json(json: &str, path: &str) -> Result<Empresa, serde_json::Error> {
+        use serde::Deserialize;
+
         #[derive(Deserialize)]
         struct EmpresaConfigRaw {
             empresa_id: u64,
             nombre: String,
             limite_empresa: u64,
             tarjetas: Vec<RawTarjeta>,
-            estaciones: Option<Vec<String>>,
+
+            // estaciones ahora es dict { "1": "127.0.0.1:4101" }
+            estaciones: Option<HashMap<String, String>>,
         }
+
         #[derive(Deserialize)]
         struct RawTarjeta {
             tarjeta_id: serde_json::Value,
             limite_individual: u64,
             saldo_local: u64,
         }
+
+        // Parsear JSON
         let cfg: EmpresaConfigRaw = serde_json::from_str(json)?;
+
+        // Parsear tarjetas
         let mut tarjetas_map = HashMap::new();
         for t in cfg.tarjetas.into_iter() {
             let tid = match t.tarjeta_id {
-                serde_json::Value::Number(ref n) => n.as_u64().ok_or_else(|| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, "tarjeta_id number out of range")))?,
-                serde_json::Value::String(ref s) => s.parse::<u64>().map_err(|e| serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid tarjeta_id '{}' : {}", s, e))))?,
-                _ => return Err(serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, "tarjeta_id must be a string or number"))),
+                serde_json::Value::Number(ref n) => n.as_u64().ok_or_else(|| {
+                    serde_json::Error::io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "tarjeta_id number out of range",
+                    ))
+                })?,
+                serde_json::Value::String(ref s) => s.parse::<u64>().map_err(|e| {
+                    serde_json::Error::io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("invalid tarjeta_id '{}' : {}", s, e),
+                    ))
+                })?,
+                _ => {
+                    return Err(serde_json::Error::io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "tarjeta_id must be string or number",
+                    )))
+                }
             };
-            let info = TarjetaInfo {
-                tarjeta_id: tid,
-                limite_individual: t.limite_individual,
-                saldo_local: t.saldo_local,
-            };
-            tarjetas_map.insert(tid, info);
+
+            tarjetas_map.insert(
+                tid,
+                TarjetaInfo {
+                    tarjeta_id: tid,
+                    limite_individual: t.limite_individual,
+                    saldo_local: t.saldo_local,
+                },
+            );
         }
+
+        // Parsear estaciones como HashMap<u64, String>
+        let estaciones_map: HashMap<u64, String> = cfg
+            .estaciones
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(k, v)| match k.parse::<u64>() {
+                Ok(id) => Some((id, v)),
+                Err(e) => {
+                    eprintln!("[Empresa] estación_id inválido en JSON: {} ({})", k, e);
+                    None
+                }
+            })
+            .collect();
+
         Ok(Empresa::new(
             cfg.empresa_id,
             cfg.nombre,
             cfg.limite_empresa,
             tarjetas_map,
-            cfg.estaciones.unwrap_or_default(),
+            estaciones_map,
             path.to_string(),
         ))
     }
+
 
     fn save_to_json(&self) {
         #[derive(serde::Serialize)]
@@ -144,30 +190,46 @@ impl Empresa {
             limite_individual: u64,
             saldo_local: u64,
         }
+
         #[derive(serde::Serialize)]
         struct EmpresaConfigRaw {
             empresa_id: u64,
             nombre: String,
             limite_empresa: u64,
             tarjetas: Vec<RawTarjeta>,
-            estaciones: Vec<String>,
+            estaciones: std::collections::HashMap<String, String>,
         }
-        let tarjetas: Vec<RawTarjeta> = self.tarjetas.values().map(|t| RawTarjeta {
-            tarjeta_id: t.tarjeta_id,
-            limite_individual: t.limite_individual,
-            saldo_local: t.saldo_local,
-        }).collect();
+
+        let tarjetas: Vec<RawTarjeta> = self.tarjetas
+            .values()
+            .map(|t| RawTarjeta {
+                tarjeta_id: t.tarjeta_id,
+                limite_individual: t.limite_individual,
+                saldo_local: t.saldo_local,
+            })
+            .collect();
+
+        let estaciones: std::collections::HashMap<String, String> = self.estaciones
+            .iter()
+            .map(|(id, host)| (id.to_string(), host.clone()))
+            .collect();
+
         let cfg = EmpresaConfigRaw {
             empresa_id: self.empresa_id,
             nombre: self.nombre.clone(),
             limite_empresa: self.limite_empresa,
             tarjetas,
-            estaciones: self.estaciones.clone(),
+            estaciones,
         };
+
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-            let _ = std::fs::write(&self.json_path, json);
+            if let Err(e) = std::fs::write(self.json_path.clone(), json) {
+                eprintln!("[Empresa] Error escribiendo JSON en {}: {}", self.json_path, e);
+            }
         }
+
     }
+
 
     // ================== Lector de terminal ==================
     fn spawn_terminal_reader(dest: Recipient<TcpLine>) {
@@ -300,6 +362,64 @@ impl Handler<TcpLine> for Empresa {
                     println!("[Empresa {}] surtidor_id inválido en CARGAR_VEHICULO", self.empresa_id);
                 }
             }
+            "CARGAR" if parts.len() >= 4 => {
+                // CARGAR <estacion_id> <tarjeta_id> <monto>
+                let estacion_id_str = parts[1];
+                let tarjeta_id_str  = parts[2];
+                let monto_str       = parts[3];
+
+                let estacion_id: EstacionId = match estacion_id_str.parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        println!(
+                            "[Empresa {}] CARGAR: estacion_id inválido: {}",
+                            self.empresa_id,
+                            estacion_id_str
+                        );
+                        return None;
+                    }
+                };
+
+                let tarjeta_id: u64 = match tarjeta_id_str.parse() {
+                    Ok(t) => t,
+                    Err(_) => {
+                        println!(
+                            "[Empresa {}] CARGAR: tarjeta_id inválido: {}",
+                            self.empresa_id,
+                            tarjeta_id_str
+                        );
+                        return None;
+                    }
+                };
+
+                let monto: u64 = match monto_str.parse() {
+                    Ok(m) => m,
+                    Err(_) => {
+                        println!(
+                            "[Empresa {}] CARGAR: monto inválido: {}",
+                            self.empresa_id,
+                            monto_str
+                        );
+                        return None;
+                    }
+                };
+
+                // Buscar host de la estación
+                if let Some(host) = self.estaciones.get(&estacion_id) {
+                    let line = format!("NUEVO_VEHICULO_ANY {} {}", tarjeta_id, monto);
+                    ctx.address().do_send(SendTcp {
+                        host: host.clone(),
+                        line,
+                    });
+                } else {
+                    println!(
+                        "[Empresa {}] CARGAR: estación {} no conocida en self.estaciones",
+                        self.empresa_id,
+                        estacion_id
+                    );
+                }
+            }
+
             _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
         }
 
@@ -325,7 +445,10 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
 
     fn handle(&mut self, msg: CambiarLimiteEmpresa, ctx: &mut Context<Self>) {
         // Two-phase commit coordinator: PREPARE -> COMMIT/ABORT
-        let estaciones = self.estaciones.clone();
+
+        // Convertir el HashMap en una lista de hosts (Vec<String>)
+        let estaciones: Vec<String> = self.estaciones.values().cloned().collect();
+
         let empresa_id = self.empresa_id;
         let nuevo = msg.nuevo_limite;
         let addr = ctx.address();
@@ -338,54 +461,72 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
             let mut prepare_ok = true;
             let mut ok_hosts: Vec<String> = Vec::new();
 
-            // Phase 1: send PREPARE to all stations and wait for PREPARE_OK
+            // ============================================================
+            // PHASE 1: PREPARE
+            // ============================================================
             for host in estaciones.iter() {
                 let line = format!("PREPARE_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
                 let send_fut = tcp_send(host, &line);
+
                 match timeout(Duration::from_secs(2), send_fut).await {
                     Ok(Ok(resp)) => {
                         if resp.trim().starts_with("PREPARE_OK") {
                             ok_hosts.push(host.clone());
                         } else {
                             prepare_ok = false;
-                            println!("[Empresa {}] PREPARE rechazado por {}: {}", empresa_id, host, resp);
+                            println!(
+                                "[Empresa {}] PREPARE rechazado por {}: {}",
+                                empresa_id, host, resp
+                            );
                             break;
                         }
                     }
                     Ok(Err(e)) => {
                         prepare_ok = false;
-                        println!("[Empresa {}] Error TCP PREPARE a {}: {}", empresa_id, host, e);
+                        println!(
+                            "[Empresa {}] Error TCP PREPARE a {}: {}",
+                            empresa_id, host, e
+                        );
                         break;
                     }
                     Err(_) => {
                         prepare_ok = false;
-                        println!("[Empresa {}] Timeout PREPARE a {}", empresa_id, host);
+                        println!(
+                            "[Empresa {}] Timeout PREPARE a {}",
+                            empresa_id, host
+                        );
                         break;
                     }
                 }
             }
 
+            // ============================================================
+            // PHASE 2: COMMIT o ABORT
+            // ============================================================
             if prepare_ok {
-                // Phase 2: send COMMIT to all stations
+                // ---------- COMMIT ----------
                 for host in estaciones.iter() {
                     let line = format!("COMMIT_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
                     let _ = tcp_send(host, &line).await;
                 }
 
-                // Apply locally
+                // Aplicar localmente
                 let _ = addr.do_send(ApplyLimiteEmpresa { nuevo_limite: nuevo });
                 println!("[Empresa {}] 2PC COMMIT aplicado localmente", empresa_id);
+
             } else {
-                // Send ABORT to all hosts that prepared (and optionally all)
+                // ---------- ABORT ----------
                 for host in ok_hosts.iter() {
                     let line = format!("ABORT_CAMBIAR_LIMITE_EMPRESA {}", empresa_id);
                     let _ = tcp_send(host, &line).await;
                 }
+
                 println!("[Empresa {}] 2PC ABORT ejecutado", empresa_id);
             }
         });
     }
 }
+
 
 
 
@@ -395,12 +536,19 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
 
     fn handle(&mut self, msg: CambiarLimiteTarjeta, ctx: &mut Context<Self>) {
         // Two-phase commit coordinator for tarjeta limit: PREPARE -> COMMIT/ABORT
-        let estaciones = self.estaciones.clone();
+
+        // Nos quedamos solo con la lista de hosts de estaciones
+        let estaciones: Vec<String> = self.estaciones.values().cloned().collect();
+
+        let empresa_id = self.empresa_id;
         let tarjeta_id = msg.tarjeta_id;
         let nuevo = msg.nuevo_limite;
         let addr = ctx.address();
 
-        println!("[Empresa {}] Iniciando 2PC para tarjeta {} nuevo límite = {}", self.empresa_id, tarjeta_id, nuevo);
+        println!(
+            "[Empresa {}] Iniciando 2PC para tarjeta {} nuevo límite = {}",
+            empresa_id, tarjeta_id, nuevo
+        );
 
         actix_rt::spawn(async move {
             use tokio::time::{timeout, Duration};
@@ -408,54 +556,82 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
             let mut prepare_ok = true;
             let mut ok_hosts: Vec<String> = Vec::new();
 
-            // Phase 1: send PREPARE to all stations and wait for PREPARE_OK
+            // ================== PHASE 1: PREPARE ==================
             for host in estaciones.iter() {
-                let line = format!("PREPARE_CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo);
+                let line = format!(
+                    "PREPARE_CAMBIAR_LIMITE_TARJETA {} {}",
+                    tarjeta_id, nuevo
+                );
                 let send_fut = tcp_send(host, &line);
+
                 match timeout(Duration::from_secs(2), send_fut).await {
                     Ok(Ok(resp)) => {
                         if resp.trim().starts_with("PREPARE_OK") {
                             ok_hosts.push(host.clone());
                         } else {
                             prepare_ok = false;
-                            println!("[Empresa {}] PREPARE tarjeta rechazado por {}: {}", tarjeta_id, host, resp);
+                            println!(
+                                "[Empresa {}] PREPARE tarjeta {} rechazado por {}: {}",
+                                empresa_id, tarjeta_id, host, resp
+                            );
                             break;
                         }
                     }
                     Ok(Err(e)) => {
                         prepare_ok = false;
-                        println!("[Empresa {}] Error TCP PREPARE tarjeta a {}: {}", tarjeta_id, host, e);
+                        println!(
+                            "[Empresa {}] Error TCP PREPARE tarjeta {} a {}: {}",
+                            empresa_id, tarjeta_id, host, e
+                        );
                         break;
                     }
                     Err(_) => {
                         prepare_ok = false;
-                        println!("[Empresa {}] Timeout PREPARE tarjeta a {}", tarjeta_id, host);
+                        println!(
+                            "[Empresa {}] Timeout PREPARE tarjeta {} a {}",
+                            empresa_id, tarjeta_id, host
+                        );
                         break;
                     }
                 }
             }
 
+            // ================== PHASE 2: COMMIT / ABORT ==================
             if prepare_ok {
-                // Phase 2: send COMMIT to all stations
+                // COMMIT en todas las estaciones
                 for host in estaciones.iter() {
-                    let line = format!("COMMIT_CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo);
+                    let line = format!(
+                        "COMMIT_CAMBIAR_LIMITE_TARJETA {} {}",
+                        tarjeta_id, nuevo
+                    );
                     let _ = tcp_send(host, &line).await;
                 }
 
-                // Apply locally
-                let _ = addr.do_send(ApplyLimiteTarjeta { tarjeta_id, nuevo_limite: nuevo });
-                println!("[Empresa {}] 2PC COMMIT tarjeta aplicado localmente", tarjeta_id);
+                // Aplicar localmente
+                let _ = addr.do_send(ApplyLimiteTarjeta {
+                    tarjeta_id,
+                    nuevo_limite: nuevo,
+                });
+                println!(
+                    "[Empresa {}] 2PC COMMIT tarjeta {} aplicado localmente",
+                    empresa_id, tarjeta_id
+                );
             } else {
-                // Send ABORT to all hosts that prepared
+                // ABORT a las estaciones que habían respondido OK en el prepare
                 for host in ok_hosts.iter() {
-                    let line = format!("ABORT_CAMBIAR_LIMITE_TARJETA {}", tarjeta_id);
+                    let line =
+                        format!("ABORT_CAMBIAR_LIMITE_TARJETA {}", tarjeta_id);
                     let _ = tcp_send(host, &line).await;
                 }
-                println!("[Empresa {}] 2PC ABORT tarjeta ejecutado", tarjeta_id);
+                println!(
+                    "[Empresa {}] 2PC ABORT tarjeta {} ejecutado",
+                    empresa_id, tarjeta_id
+                );
             }
         });
     }
 }
+
 
 impl Handler<ApplyLimiteTarjeta> for Empresa {
     type Result = ();
@@ -463,17 +639,34 @@ impl Handler<ApplyLimiteTarjeta> for Empresa {
     fn handle(&mut self, msg: ApplyLimiteTarjeta, ctx: &mut Context<Self>) {
         if let Some(t) = self.tarjetas.get_mut(&msg.tarjeta_id) {
             t.limite_individual = msg.nuevo_limite;
-            println!("[Empresa {}] Nuevo límite tarjeta {} = {} (APPLY)", self.empresa_id, msg.tarjeta_id, msg.nuevo_limite);
+            println!(
+                "[Empresa {}] Nuevo límite tarjeta {} = {} (APPLY)",
+                self.empresa_id, msg.tarjeta_id, msg.nuevo_limite
+            );
         } else {
-            println!("[Empresa {}] Tarjeta {} no encontrada en APPLY", self.empresa_id, msg.tarjeta_id);
+            println!(
+                "[Empresa {}] Tarjeta {} no encontrada en APPLY",
+                self.empresa_id, msg.tarjeta_id
+            );
         }
-        let line = format!("CAMBIAR_LIMITE_TARJETA {} {}", msg.tarjeta_id, msg.nuevo_limite);
-        for host in self.estaciones.clone().into_iter() {
-            ctx.address().do_send(SendTcp { host, line: line.clone() });
+
+        // 🎯 CORRECTO: iterar solo por los hosts (los valores)
+        let line = format!(
+            "CAMBIAR_LIMITE_TARJETA {} {}",
+            msg.tarjeta_id, msg.nuevo_limite
+        );
+
+        for host in self.estaciones.values().cloned() {
+            ctx.address().do_send(SendTcp {
+                host,
+                line: line.clone(),
+            });
         }
+
         self.save_to_json();
     }
 }
+
 
 impl Handler<ConsultarSaldoEmpresa> for Empresa {
     type Result = ();
@@ -500,16 +693,30 @@ impl Handler<ConsultarSaldoTarjeta> for Empresa {
 
 impl Handler<ApplyLimiteEmpresa> for Empresa {
     type Result = ();
+
     fn handle(&mut self, msg: ApplyLimiteEmpresa, ctx: &mut Context<Self>) {
         self.limite_empresa = msg.nuevo_limite;
-        println!("[Empresa {}] Nuevo límite empresa aplicado (COMMIT) = {}", self.empresa_id, msg.nuevo_limite);
-        let line = format!("CAMBIAR_LIMITE_EMPRESA {} {}", self.empresa_id, msg.nuevo_limite);
-        for host in self.estaciones.clone().into_iter() {
-            ctx.address().do_send(SendTcp { host, line: line.clone() });
+        println!(
+            "[Empresa {}] Nuevo límite empresa aplicado (COMMIT) = {}",
+            self.empresa_id, msg.nuevo_limite
+        );
+
+        let line = format!(
+            "CAMBIAR_LIMITE_EMPRESA {} {}",
+            self.empresa_id, msg.nuevo_limite
+        );
+
+        for host in self.estaciones.values().cloned() {
+            ctx.address().do_send(SendTcp {
+                host,
+                line: line.clone(),
+            });
         }
+
         self.save_to_json();
     }
 }
+
 
 impl Handler<SendTcp> for Empresa {
     type Result = ();
