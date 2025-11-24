@@ -467,11 +467,6 @@ impl Handler<TcpLine> for Estacion {
                 println!("[Estación {}] Cambiada a modo ONLINE", self.id);
 
                 if !self.buffer_offline.is_empty() {
-                    println!(
-                        "[Estación {}] Modo ONLINE: subiendo {} ventas pendientes...",
-                        self.id,
-                        self.buffer_offline.len()
-                    );
                     ctx.address().do_send(SubirVentasPendientes);
                 }
 
