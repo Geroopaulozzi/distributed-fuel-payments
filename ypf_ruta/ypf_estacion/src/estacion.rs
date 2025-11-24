@@ -82,6 +82,11 @@ pub struct Estacion {
     // Ventas que se acumulan cuando la estación está Offline
     pub buffer_offline: Vec<Venta>,
 
+    // Cambios preparados (2PC) por empresa
+    pub pending_limits: HashMap<String, u64>,
+    // Cambios preparados (2PC) por tarjeta
+    pub pending_limits_tarjetas: HashMap<TarjetaId, u64>,
+
     // Surtidores locales
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
 }
@@ -97,6 +102,8 @@ impl Estacion {
             tarjeta_empresa: HashMap::new(),
             saldos_tarjetas: HashMap::new(),
             saldos_empresa: HashMap::new(),
+            pending_limits: HashMap::new(),
+            pending_limits_tarjetas: HashMap::new(),
             buffer_offline: Vec::new(),
             surtidores: HashMap::new(),
         }
@@ -174,6 +181,121 @@ impl Handler<TcpLine> for Estacion {
         }
 
         match parts[0] {
+            // Two-phase commit prepare for changing company limit
+            "PREPARE_CAMBIAR_LIMITE_EMPRESA" => {
+                // PREPARE_CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
+                if parts.len() < 3 {
+                    return Some("PREPARE_FAIL invalid_args".to_string());
+                }
+                let empresa_id = parts[1].to_string();
+                let nuevo = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("PREPARE_FAIL invalid_limit".to_string()),
+                };
+
+                // Comprobar si la estación puede aceptar el nuevo límite
+                let current_empresa_saldo = self.saldos_empresa.get(&empresa_id).copied().unwrap_or(0);
+                if current_empresa_saldo > nuevo {
+                    // No podemos preparar si ya se superaría el límite
+                    return Some(format!("PREPARE_FAIL saldo_existe {}", current_empresa_saldo));
+                }
+
+                // Guardar cambio preparado y responder OK
+                self.pending_limits.insert(empresa_id.clone(), nuevo);
+                println!("[Estación {}] PREPARE OK para empresa {} nuevo_limite={}", self.id, empresa_id, nuevo);
+                return Some("PREPARE_OK".to_string());
+            }
+
+            // Two-phase commit prepare for changing tarjeta limit
+            "PREPARE_CAMBIAR_LIMITE_TARJETA" => {
+                // PREPARE_CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
+                if parts.len() < 3 {
+                    return Some("PREPARE_FAIL invalid_args".to_string());
+                }
+                let tarjeta_id = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("PREPARE_FAIL invalid_tarjeta".to_string()),
+                };
+                let nuevo = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("PREPARE_FAIL invalid_limit".to_string()),
+                };
+
+                // Comprobar si la estación puede aceptar el nuevo límite de tarjeta
+                let current_tarjeta_saldo = self.saldos_tarjetas.get(&tarjeta_id).copied().unwrap_or(0);
+                if current_tarjeta_saldo > nuevo {
+                    return Some(format!("PREPARE_FAIL saldo_existe {}", current_tarjeta_saldo));
+                }
+
+                // Guardar cambio preparado y responder OK
+                self.pending_limits_tarjetas.insert(tarjeta_id, nuevo);
+                println!("[Estación {}] PREPARE OK tarjeta {} nuevo_limite={}", self.id, tarjeta_id, nuevo);
+                return Some("PREPARE_OK".to_string());
+            }
+
+            // Commit: aplicar el cambio preparado
+            "COMMIT_CAMBIAR_LIMITE_EMPRESA" => {
+                if parts.len() < 3 {
+                    return Some("COMMIT_FAIL invalid_args".to_string());
+                }
+                let empresa_id = parts[1].to_string();
+                let nuevo = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("COMMIT_FAIL invalid_limit".to_string()),
+                };
+
+                // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
+                self.limites_empresas.insert(empresa_id.clone(), nuevo);
+                self.pending_limits.remove(&empresa_id);
+                println!("[Estación {}] COMMIT aplicado para empresa {} nuevo_limite={}", self.id, parts[1], nuevo);
+                return Some("COMMIT_OK".to_string());
+            }
+
+            // Abort: descartar cambio preparado
+            "ABORT_CAMBIAR_LIMITE_EMPRESA" => {
+                if parts.len() < 2 {
+                    return Some("ABORT_FAIL invalid_args".to_string());
+                }
+                let empresa_id = parts[1].to_string();
+                self.pending_limits.remove(&empresa_id);
+                println!("[Estación {}] ABORT recibido para empresa {}", self.id, empresa_id);
+                return Some("ABORTED".to_string());
+            }
+            // Abort/Commit para tarjeta
+            "COMMIT_CAMBIAR_LIMITE_TARJETA" => {
+                // COMMIT_CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
+                if parts.len() < 3 {
+                    return Some("COMMIT_FAIL invalid_args".to_string());
+                }
+                let tarjeta_id = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("COMMIT_FAIL invalid_tarjeta".to_string()),
+                };
+                let nuevo = match parts[2].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("COMMIT_FAIL invalid_limit".to_string()),
+                };
+
+                // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
+                self.limites_tarjetas.insert(tarjeta_id, nuevo);
+                self.pending_limits_tarjetas.remove(&tarjeta_id);
+                println!("[Estación {}] COMMIT aplicado para tarjeta {} nuevo_limite={}", self.id, tarjeta_id, nuevo);
+                return Some("COMMIT_OK".to_string());
+            }
+
+            "ABORT_CAMBIAR_LIMITE_TARJETA" => {
+                // ABORT_CAMBIAR_LIMITE_TARJETA <tarjeta_id>
+                if parts.len() < 2 {
+                    return Some("ABORT_FAIL invalid_args".to_string());
+                }
+                let tarjeta_id = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ABORT_FAIL invalid_tarjeta".to_string()),
+                };
+                self.pending_limits_tarjetas.remove(&tarjeta_id);
+                println!("[Estación {}] ABORT recibido para tarjeta {}", self.id, tarjeta_id);
+                return Some("ABORTED".to_string());
+            }
             // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
             "NUEVO_VEHICULO" => {
                 if parts.len() < 4 {

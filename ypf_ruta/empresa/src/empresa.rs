@@ -41,6 +41,19 @@ pub struct CambiarLimiteEmpresa {
 
 #[derive(Message)]
 #[rtype(result = "()")]
+pub struct ApplyLimiteEmpresa {
+    pub nuevo_limite: u64,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ApplyLimiteTarjeta {
+    pub tarjeta_id: u64,
+    pub nuevo_limite: u64,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
 pub struct CambiarLimiteTarjeta {
     pub tarjeta_id: u64,
     pub nuevo_limite: u64,
@@ -278,14 +291,66 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
     type Result = ();
 
     fn handle(&mut self, msg: CambiarLimiteEmpresa, ctx: &mut Context<Self>) {
-        self.limite_empresa = msg.nuevo_limite;
-        println!("[Empresa {}] Nuevo límite empresa = {}", self.empresa_id, msg.nuevo_limite);
+        // Two-phase commit coordinator: PREPARE -> COMMIT/ABORT
+        let estaciones = self.estaciones.clone();
+        let empresa_id = self.empresa_id;
+        let nuevo = msg.nuevo_limite;
+        let addr = ctx.address();
 
-        // Notificar a las estaciones conocidas vía TCP
-        let line = format!("CAMBIAR_LIMITE_EMPRESA {} {}", self.empresa_id, msg.nuevo_limite);
-        for host in self.estaciones.clone().into_iter() {
-            ctx.address().do_send(SendTcp { host, line: line.clone() });
-        }
+        println!("[Empresa {}] Iniciando 2PC para nuevo límite = {}", self.empresa_id, nuevo);
+
+        actix_rt::spawn(async move {
+            use tokio::time::{timeout, Duration};
+
+            let mut prepare_ok = true;
+            let mut ok_hosts: Vec<String> = Vec::new();
+
+            // Phase 1: send PREPARE to all stations and wait for PREPARE_OK
+            for host in estaciones.iter() {
+                let line = format!("PREPARE_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
+                let send_fut = tcp_send(host, &line);
+                match timeout(Duration::from_secs(2), send_fut).await {
+                    Ok(Ok(resp)) => {
+                        if resp.trim().starts_with("PREPARE_OK") {
+                            ok_hosts.push(host.clone());
+                        } else {
+                            prepare_ok = false;
+                            println!("[Empresa {}] PREPARE rechazado por {}: {}", empresa_id, host, resp);
+                            break;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        prepare_ok = false;
+                        println!("[Empresa {}] Error TCP PREPARE a {}: {}", empresa_id, host, e);
+                        break;
+                    }
+                    Err(_) => {
+                        prepare_ok = false;
+                        println!("[Empresa {}] Timeout PREPARE a {}", empresa_id, host);
+                        break;
+                    }
+                }
+            }
+
+            if prepare_ok {
+                // Phase 2: send COMMIT to all stations
+                for host in estaciones.iter() {
+                    let line = format!("COMMIT_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
+                    let _ = tcp_send(host, &line).await;
+                }
+
+                // Apply locally
+                let _ = addr.do_send(ApplyLimiteEmpresa { nuevo_limite: nuevo });
+                println!("[Empresa {}] 2PC COMMIT aplicado localmente", empresa_id);
+            } else {
+                // Send ABORT to all hosts that prepared (and optionally all)
+                for host in ok_hosts.iter() {
+                    let line = format!("ABORT_CAMBIAR_LIMITE_EMPRESA {}", empresa_id);
+                    let _ = tcp_send(host, &line).await;
+                }
+                println!("[Empresa {}] 2PC ABORT ejecutado", empresa_id);
+            }
+        });
     }
 }
 
@@ -296,15 +361,81 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
     type Result = ();
 
     fn handle(&mut self, msg: CambiarLimiteTarjeta, ctx: &mut Context<Self>) {
-        // Actualizar estado local si existe
+        // Two-phase commit coordinator for tarjeta limit: PREPARE -> COMMIT/ABORT
+        let estaciones = self.estaciones.clone();
+        let tarjeta_id = msg.tarjeta_id;
+        let nuevo = msg.nuevo_limite;
+        let addr = ctx.address();
+
+        println!("[Empresa {}] Iniciando 2PC para tarjeta {} nuevo límite = {}", self.empresa_id, tarjeta_id, nuevo);
+
+        actix_rt::spawn(async move {
+            use tokio::time::{timeout, Duration};
+
+            let mut prepare_ok = true;
+            let mut ok_hosts: Vec<String> = Vec::new();
+
+            // Phase 1: send PREPARE to all stations and wait for PREPARE_OK
+            for host in estaciones.iter() {
+                let line = format!("PREPARE_CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo);
+                let send_fut = tcp_send(host, &line);
+                match timeout(Duration::from_secs(2), send_fut).await {
+                    Ok(Ok(resp)) => {
+                        if resp.trim().starts_with("PREPARE_OK") {
+                            ok_hosts.push(host.clone());
+                        } else {
+                            prepare_ok = false;
+                            println!("[Empresa {}] PREPARE tarjeta rechazado por {}: {}", tarjeta_id, host, resp);
+                            break;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        prepare_ok = false;
+                        println!("[Empresa {}] Error TCP PREPARE tarjeta a {}: {}", tarjeta_id, host, e);
+                        break;
+                    }
+                    Err(_) => {
+                        prepare_ok = false;
+                        println!("[Empresa {}] Timeout PREPARE tarjeta a {}", tarjeta_id, host);
+                        break;
+                    }
+                }
+            }
+
+            if prepare_ok {
+                // Phase 2: send COMMIT to all stations
+                for host in estaciones.iter() {
+                    let line = format!("COMMIT_CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo);
+                    let _ = tcp_send(host, &line).await;
+                }
+
+                // Apply locally
+                let _ = addr.do_send(ApplyLimiteTarjeta { tarjeta_id, nuevo_limite: nuevo });
+                println!("[Empresa {}] 2PC COMMIT tarjeta aplicado localmente", tarjeta_id);
+            } else {
+                // Send ABORT to all hosts that prepared
+                for host in ok_hosts.iter() {
+                    let line = format!("ABORT_CAMBIAR_LIMITE_TARJETA {}", tarjeta_id);
+                    let _ = tcp_send(host, &line).await;
+                }
+                println!("[Empresa {}] 2PC ABORT tarjeta ejecutado", tarjeta_id);
+            }
+        });
+    }
+}
+
+impl Handler<ApplyLimiteTarjeta> for Empresa {
+    type Result = ();
+
+    fn handle(&mut self, msg: ApplyLimiteTarjeta, ctx: &mut Context<Self>) {
         if let Some(t) = self.tarjetas.get_mut(&msg.tarjeta_id) {
             t.limite_individual = msg.nuevo_limite;
-            println!("[Empresa {}] Nuevo límite tarjeta {} = {}", self.empresa_id, msg.tarjeta_id, msg.nuevo_limite);
+            println!("[Empresa {}] Nuevo límite tarjeta {} = {} (APPLY)", self.empresa_id, msg.tarjeta_id, msg.nuevo_limite);
         } else {
-            println!("[Empresa {}] Tarjeta {} no encontrada", self.empresa_id, msg.tarjeta_id);
+            println!("[Empresa {}] Tarjeta {} no encontrada en APPLY", self.empresa_id, msg.tarjeta_id);
         }
 
-        // Enviar a estaciones conocidas
+        // Notificar a las estaciones conocidas vía TCP que el cambio se aplicó
         let line = format!("CAMBIAR_LIMITE_TARJETA {} {}", msg.tarjeta_id, msg.nuevo_limite);
         for host in self.estaciones.clone().into_iter() {
             ctx.address().do_send(SendTcp { host, line: line.clone() });
@@ -331,6 +462,21 @@ impl Handler<ConsultarSaldoTarjeta> for Empresa {
             println!("[Empresa {}] Saldo tarjeta {} = {}", self.empresa_id, msg.tarjeta_id, t.saldo_local);
         } else {
             println!("[Empresa {}] Tarjeta {} no encontrada", self.empresa_id, msg.tarjeta_id);
+        }
+    }
+}
+
+impl Handler<ApplyLimiteEmpresa> for Empresa {
+    type Result = ();
+
+    fn handle(&mut self, msg: ApplyLimiteEmpresa, ctx: &mut Context<Self>) {
+        self.limite_empresa = msg.nuevo_limite;
+        println!("[Empresa {}] Nuevo límite empresa aplicado (COMMIT) = {}", self.empresa_id, msg.nuevo_limite);
+
+        // Notificar a las estaciones conocidas vía TCP que el cambio se aplicó
+        let line = format!("CAMBIAR_LIMITE_EMPRESA {} {}", self.empresa_id, msg.nuevo_limite);
+        for host in self.estaciones.clone().into_iter() {
+            ctx.address().do_send(SendTcp { host, line: line.clone() });
         }
     }
 }
