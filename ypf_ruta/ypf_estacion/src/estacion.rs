@@ -1,6 +1,6 @@
 use actix::prelude::*;
 use std::collections::HashMap;
-use ypf_tcp::{TcpLine, spawn_listener};
+use ypf_tcp::{TcpLine, spawn_listener, tcp_send};
 
 use crate::surtidor::{
     Surtidor,
@@ -297,8 +297,39 @@ impl Handler<SurtCargaCompleta> for Estacion {
     fn handle(&mut self, msg: SurtCargaCompleta, _ctx: &mut Context<Self>) {
         match self.conexion {
             Conexion::Online => {
-                println!("[Estación {}] Enviando venta online (TODO)", self.id);
-                // acá después hablarás por TCP con el shard
+                println!("[Estación {}] Enviando venta online: tarjeta={} monto={}", self.id, msg.venta.tarjeta_id, msg.venta.monto);
+
+                // Buscar la empresa asociada a la tarjeta
+                if let Some(empresa_str) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
+                    match empresa_str.parse::<u64>() {
+                        Ok(emp_id) => {
+                            // Actualizar caches locales inmediatamente
+                            *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
+                            *self.saldos_empresa.entry(empresa_str.clone()).or_default() += msg.venta.monto;
+
+                            // Enviar UPDATE <empresa_id> <tarjeta_id> <monto> al shard por TCP
+                            let host = "127.0.0.1:4000".to_string();
+                            let line = format!("UPDATE {} {} {}", emp_id, msg.venta.tarjeta_id, msg.venta.monto);
+
+                            actix_rt::spawn(async move {
+                                match tcp_send(&host, &line).await {
+                                    Ok(resp) => println!("[Estación] shard response: {}", resp),
+                                    Err(e) => eprintln!("[Estación] error enviando UPDATE al shard: {}", e),
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            eprintln!("[Estación {}] empresa_id inválido almacenado para tarjeta {}: {}", self.id, msg.venta.tarjeta_id, empresa_str);
+                            // fallback: tratar como offline
+                            self.buffer_offline.push(msg.venta.clone());
+                            *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
+                        }
+                    }
+                } else {
+                    eprintln!("[Estación {}] tarjeta {} no registrada localmente, almacenando en buffer_offline", self.id, msg.venta.tarjeta_id);
+                    self.buffer_offline.push(msg.venta.clone());
+                    *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
+                }
             }
             Conexion::Offline => {
                 self.buffer_offline.push(msg.venta.clone());
