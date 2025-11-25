@@ -109,8 +109,6 @@ impl Empresa {
             nombre: String,
             limite_empresa: u64,
             tarjetas: Vec<RawTarjeta>,
-
-            // estaciones ahora es dict { "1": "127.0.0.1:4101" }
             estaciones: Option<HashMap<String, String>>,
         }
 
@@ -430,7 +428,6 @@ impl Handler<TcpLine> for Empresa {
             _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
         }
 
-        // No response by default
         None
     }
 }
@@ -452,8 +449,6 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
 
     fn handle(&mut self, msg: CambiarLimiteEmpresa, ctx: &mut Context<Self>) {
         // Two-phase commit coordinator: PREPARE -> COMMIT/ABORT
-
-        // Convertir el HashMap en una lista de hosts (Vec<String>)
         let estaciones: Vec<String> = self.estaciones.values().cloned().collect();
 
         let empresa_id = self.empresa_id;
@@ -532,16 +527,11 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
 }
 
 
-
-
-// Al cambiar el límite de una tarjeta, también notificar a las estaciones vía TCP
 impl Handler<CambiarLimiteTarjeta> for Empresa {
     type Result = ();
 
     fn handle(&mut self, msg: CambiarLimiteTarjeta, ctx: &mut Context<Self>) {
         // Two-phase commit coordinator for tarjeta limit: PREPARE -> COMMIT/ABORT
-
-        // Nos quedamos solo con la lista de hosts de estaciones
         let estaciones: Vec<String> = self.estaciones.values().cloned().collect();
 
         let empresa_id = self.empresa_id;

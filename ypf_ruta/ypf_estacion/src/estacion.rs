@@ -228,15 +228,6 @@ impl Estacion {
                 println!("[Estación {}] No existe estado previo, iniciando limpio", self.id);
             }
         }
-        println!(
-            "[Estación {}] Estado tras load_from_disk:\n  limites_empresas={:?}\n  limites_tarjetas={:?}\n  tarjeta_empresa={:?}\n  saldos_tarjetas={:?}\n  saldos_empresa={:?}\n",
-            self.id,
-            self.limites_empresas,
-            self.limites_tarjetas,
-            self.tarjeta_empresa,
-            self.saldos_tarjetas,
-            self.saldos_empresa,
-        );
     }
 
 
