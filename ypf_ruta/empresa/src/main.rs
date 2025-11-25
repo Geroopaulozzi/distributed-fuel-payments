@@ -14,7 +14,7 @@ async fn main() {
     let json = match fs::read_to_string(path) {
         Ok(j) => j,
         Err(e) => {
-            eprintln!("Error leyendo {}: {}", path, e);
+            eprintln!("Error leyendo {path}: {e}");
             return;
         }
     };
@@ -22,7 +22,7 @@ async fn main() {
     let empresa = match Empresa::start_from_json(&json, path) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("Error parseando JSON: {}", e);
+            eprintln!("Error parseando JSON: {e}");
             return;
         }
     };

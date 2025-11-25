@@ -756,21 +756,6 @@ impl Handler<SubirVentasPendientes> for Estacion {
     }
 }
 
-async fn enviar_update_una_vez(host: &str, line: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    println!("[Estación] Conectando a shard {}", host);
-    let mut stream = TcpStream::connect(host).await?;
-
-    // IMPORTANTE: la línea ya debe venir con '\n'
-    stream.write_all(line.as_bytes()).await?;
-    stream.flush().await?;
-
-    let mut reader = BufReader::new(stream);
-    let mut resp = String::new();
-    let _ = reader.read_line(&mut resp).await?;
-
-    Ok(resp.trim().to_string())
-}
-
 async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
     for host in hosts {
         match tcp_send(&host, &line).await {

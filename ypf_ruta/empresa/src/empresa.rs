@@ -137,7 +137,7 @@ impl Empresa {
                 serde_json::Value::String(ref s) => s.parse::<u64>().map_err(|e| {
                     serde_json::Error::io(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        format!("invalid tarjeta_id '{}' : {}", s, e),
+                        format!("invalid tarjeta_id '{s}' : {e}"),
                     ))
                 })?,
                 _ => {
@@ -166,7 +166,7 @@ impl Empresa {
             .filter_map(|(k, v)| match k.parse::<u64>() {
                 Ok(id) => Some((id, v)),
                 Err(e) => {
-                    eprintln!("[Empresa] estación_id inválido en JSON: {} ({})", k, e);
+                    eprintln!("[Empresa] estación_id inválido en JSON: {k} ({e})");
                     None
                 }
             })
@@ -240,7 +240,7 @@ impl Empresa {
 
         actix_rt::spawn(async move {
             while let Some(line) = rx.recv().await {
-                let _ = dest.do_send(TcpLine(line));
+                dest.do_send(TcpLine(line));
             }
         });
 
@@ -267,10 +267,10 @@ impl Actor for Empresa {
 
         // Host TCP donde escuchará
         let port = 4300u16.saturating_add(self.empresa_id as u16);
-        let listener_host = format!("127.0.0.1:{}", port);
+        let listener_host = format!("127.0.0.1:{port}");
 
         // Lanza el listener igual que Estacion
-        let _ = ypf_tcp::spawn_listener(listener_host, ctx.address().recipient());
+        ypf_tcp::spawn_listener(listener_host, ctx.address().recipient());
     }
 }
 
@@ -412,8 +412,7 @@ impl Handler<TcpLine> for Empresa {
 
                 if let Some(host) = self.estaciones.get(&estacion_id) {
                     let line = format!(
-                        "NUEVO_VEHICULO {} {} {}",
-                        surtidor_id, tarjeta_id, monto
+                        "NUEVO_VEHICULO {surtidor_id} {tarjeta_id} {monto}",
                     );
 
                     ctx.address().do_send(SendTcp {
@@ -473,7 +472,7 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
             // PHASE 1: PREPARE
             // ============================================================
             for host in estaciones.iter() {
-                let line = format!("PREPARE_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
+                let line = format!("PREPARE_CAMBIAR_LIMITE_EMPRESA {empresa_id} {nuevo}");
                 let send_fut = tcp_send(host, &line);
 
                 match timeout(Duration::from_secs(2), send_fut).await {
@@ -483,8 +482,7 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
                         } else {
                             prepare_ok = false;
                             println!(
-                                "[Empresa {}] PREPARE rechazado por {}: {}",
-                                empresa_id, host, resp
+                                "[Empresa {empresa_id}] PREPARE rechazado por {host}: {resp}"
                             );
                             break;
                         }
@@ -492,16 +490,14 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
                     Ok(Err(e)) => {
                         prepare_ok = false;
                         println!(
-                            "[Empresa {}] Error TCP PREPARE a {}: {}",
-                            empresa_id, host, e
+                            "[Empresa {empresa_id}] Error TCP PREPARE a {host}: {e}"
                         );
                         break;
                     }
                     Err(_) => {
                         prepare_ok = false;
                         println!(
-                            "[Empresa {}] Timeout PREPARE a {}",
-                            empresa_id, host
+                            "[Empresa {empresa_id}] Timeout PREPARE a {host}"
                         );
                         break;
                     }
@@ -514,22 +510,22 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
             if prepare_ok {
                 // ---------- COMMIT ----------
                 for host in estaciones.iter() {
-                    let line = format!("COMMIT_CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo);
+                    let line = format!("COMMIT_CAMBIAR_LIMITE_EMPRESA {empresa_id} {nuevo}");
                     let _ = tcp_send(host, &line).await;
                 }
 
                 // Aplicar localmente
-                let _ = addr.do_send(ApplyLimiteEmpresa { nuevo_limite: nuevo });
-                println!("[Empresa {}] 2PC COMMIT aplicado localmente", empresa_id);
+                addr.do_send(ApplyLimiteEmpresa { nuevo_limite: nuevo });
+                println!("[Empresa {empresa_id}] 2PC COMMIT aplicado localmente");
 
             } else {
                 // ---------- ABORT ----------
                 for host in ok_hosts.iter() {
-                    let line = format!("ABORT_CAMBIAR_LIMITE_EMPRESA {}", empresa_id);
+                    let line = format!("ABORT_CAMBIAR_LIMITE_EMPRESA {empresa_id}");
                     let _ = tcp_send(host, &line).await;
                 }
 
-                println!("[Empresa {}] 2PC ABORT ejecutado", empresa_id);
+                println!("[Empresa {empresa_id}] 2PC ABORT ejecutado");
             }
         });
     }
@@ -554,8 +550,7 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
         let addr = ctx.address();
 
         println!(
-            "[Empresa {}] Iniciando 2PC para tarjeta {} nuevo límite = {}",
-            empresa_id, tarjeta_id, nuevo
+            "[Empresa {empresa_id}] Iniciando 2PC para tarjeta {tarjeta_id} nuevo límite = {nuevo}"
         );
 
         actix_rt::spawn(async move {
@@ -567,8 +562,7 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
             // ================== PHASE 1: PREPARE ==================
             for host in estaciones.iter() {
                 let line = format!(
-                    "PREPARE_CAMBIAR_LIMITE_TARJETA {} {}",
-                    tarjeta_id, nuevo
+                    "PREPARE_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}"
                 );
                 let send_fut = tcp_send(host, &line);
 
@@ -579,8 +573,7 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
                         } else {
                             prepare_ok = false;
                             println!(
-                                "[Empresa {}] PREPARE tarjeta {} rechazado por {}: {}",
-                                empresa_id, tarjeta_id, host, resp
+                                "[Empresa {empresa_id}] PREPARE tarjeta {tarjeta_id} rechazado por {host}: {resp}",
                             );
                             break;
                         }
@@ -588,16 +581,14 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
                     Ok(Err(e)) => {
                         prepare_ok = false;
                         println!(
-                            "[Empresa {}] Error TCP PREPARE tarjeta {} a {}: {}",
-                            empresa_id, tarjeta_id, host, e
+                            "[Empresa {empresa_id}] Error TCP PREPARE tarjeta {tarjeta_id} a {host}: {e}"
                         );
                         break;
                     }
                     Err(_) => {
                         prepare_ok = false;
                         println!(
-                            "[Empresa {}] Timeout PREPARE tarjeta {} a {}",
-                            empresa_id, tarjeta_id, host
+                            "[Empresa {empresa_id}] Timeout PREPARE tarjeta {tarjeta_id} a {host}",
                         );
                         break;
                     }
@@ -609,31 +600,28 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
                 // COMMIT en todas las estaciones
                 for host in estaciones.iter() {
                     let line = format!(
-                        "COMMIT_CAMBIAR_LIMITE_TARJETA {} {}",
-                        tarjeta_id, nuevo
+                        "COMMIT_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}"
                     );
                     let _ = tcp_send(host, &line).await;
                 }
 
                 // Aplicar localmente
-                let _ = addr.do_send(ApplyLimiteTarjeta {
+                addr.do_send(ApplyLimiteTarjeta {
                     tarjeta_id,
                     nuevo_limite: nuevo,
                 });
                 println!(
-                    "[Empresa {}] 2PC COMMIT tarjeta {} aplicado localmente",
-                    empresa_id, tarjeta_id
+                    "[Empresa {empresa_id}] 2PC COMMIT tarjeta {tarjeta_id} aplicado localmente"
                 );
             } else {
                 // ABORT a las estaciones que habían respondido OK en el prepare
                 for host in ok_hosts.iter() {
                     let line =
-                        format!("ABORT_CAMBIAR_LIMITE_TARJETA {}", tarjeta_id);
+                        format!("ABORT_CAMBIAR_LIMITE_TARJETA {tarjeta_id}");
                     let _ = tcp_send(host, &line).await;
                 }
                 println!(
-                    "[Empresa {}] 2PC ABORT tarjeta {} ejecutado",
-                    empresa_id, tarjeta_id
+                    "[Empresa {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado"
                 );
             }
         });
@@ -734,8 +722,8 @@ impl Handler<SendTcp> for Empresa {
 
         actix_rt::spawn(async move {
             match tcp_send(&host, &line).await {
-                Ok(resp) => println!("[Empresa] TCP send OK: {}", resp),
-                Err(e) => println!("[Empresa] TCP send error: {}", e),
+                Ok(resp) => println!("[Empresa] TCP send OK: {resp}"),
+                Err(e) => println!("[Empresa] TCP send error: {e}"),
             }
         });
     }

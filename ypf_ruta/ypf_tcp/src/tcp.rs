@@ -18,11 +18,11 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
     tokio::spawn(async move {
         let listener = match TcpListener::bind(&addr).await {
             Ok(l) => {
-                println!("[TCP] Listening on {}", addr);
+                println!("[TCP] Listening on {addr}");
                 l
             }
             Err(e) => {
-                eprintln!("[TCP] Bind error {}: {}", addr, e);
+                eprintln!("[TCP] Bind error {addr}: {e}");
                 return;
             }
         };
@@ -31,7 +31,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
             let (socket, peer) = match listener.accept().await {
                 Ok(x) => x,
                 Err(e) => {
-                    eprintln!("[TCP] Accept error: {}", e);
+                    eprintln!("[TCP] Accept error: {e}");
                     continue;
                 }
             };
@@ -47,7 +47,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                     line.clear();
                     match reader.read_line(&mut line).await {
                         Ok(0) => {
-                            println!("[TCP] Connection closed: {}", peer);
+                            println!("[TCP] Connection closed: {peer}");
                             break;
                         }
                         Ok(_) => {
@@ -58,27 +58,27 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                             match recipient.send(TcpLine(clean.clone())).await {
                                 Ok(Some(resp)) => {
                                     if let Err(e) = write_half.write_all(format!("{}\n", resp).as_bytes()).await {
-                                        eprintln!("[TCP] Write response error {}: {}", peer, e);
+                                        eprintln!("[TCP] Write response error {peer}: {e}");
                                         break;
                                     }
                                     if let Err(e) = write_half.flush().await {
-                                        eprintln!("[TCP] Flush error {}: {}", peer, e);
+                                        eprintln!("[TCP] Flush error {peer}: {e}");
                                         break;
                                     }
                                 }
                                 Ok(None) => {
                                     // responder ACK
                                     if let Err(e) = write_half.write_all(b"ACK\n").await {
-                                        eprintln!("[TCP] ACK error {}: {}", peer, e);
+                                        eprintln!("[TCP] ACK error {peer}: {e}");
                                         break;
                                     }
                                     if let Err(e) = write_half.flush().await {
-                                        eprintln!("[TCP] Flush error {}: {}", peer, e);
+                                        eprintln!("[TCP] Flush error {peer}: {e}");
                                         break;
                                     }
                                 }
                                 Err(e) => {
-                                    eprintln!("[TCP] Mailbox send error {}: {}", peer, e);
+                                    eprintln!("[TCP] Mailbox send error {peer}: {e}");
                                     // try to ACK anyway
                                     let _ = write_half.write_all(b"ACK\n").await;
                                     let _ = write_half.flush().await;
@@ -87,7 +87,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                             }
                         }
                         Err(e) => {
-                            eprintln!("[TCP] Read error {}: {}", peer, e);
+                            eprintln!("[TCP] Read error {peer}: {e}");
                             break;
                         }
                     }
@@ -117,7 +117,7 @@ pub async fn tcp_send(addr: &str, msg: &str) -> io::Result<String> {
                 if retries == 0 {
                     return Err(e);
                 } else {
-                    println!("[TCP] Retry connecting to {}...", addr);
+                    println!("[TCP] Retry connecting to {addr}...");
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
             }

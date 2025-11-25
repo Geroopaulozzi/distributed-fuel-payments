@@ -404,14 +404,14 @@ impl Actor for Shard {
                         line.clear();
                         match reader.read_line(&mut line).await {
                             Ok(0) => {
-                                println!("[Shard TCP] Connection closed: {}", peer);
+                                println!("[Shard TCP] Connection closed: {peer}");
                                 break;
                             }
                             Ok(_) => {
                                 let cmd = line.trim();
                                 let parts: Vec<&str> = cmd.split_whitespace().collect();
 
-                                match parts.get(0).map(|s| *s).unwrap_or("") {
+                                match parts.first().map(|s| *s).unwrap_or("") {
 
                                     "SAVE" => {
                                         addr_clone.do_send(TcpLine("SAVE".into()));
@@ -423,11 +423,11 @@ impl Actor for Shard {
                                             match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
                                                 Ok(resp) => {
                                                     let body = serde_json::to_string(&resp.saldos_tarjetas).unwrap();
-                                                    let out = format!("OK {} {}\n", resp.empresa_total, body);
+                                                    let out = format!("OK {} {body}\n", resp.empresa_total);
                                                     let _ = write_half.write_all(out.as_bytes()).await;
                                                 }
                                                 Err(e) => {
-                                                    let _ = write_half.write_all(format!("ERR {}\n", e).as_bytes()).await;
+                                                    let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
                                                 }
                                             }
                                         }
@@ -448,7 +448,7 @@ impl Actor for Shard {
                                         // 2) Si el líder no soy yo, respondo NOT_LEADER y no proceso el update
                                         if leader_addr != this_listen_addr {
                                             let _ = write_half
-                                                .write_all(format!("NOT_LEADER {}\n", leader_addr).as_bytes())
+                                                .write_all(format!("NOT_LEADER {leader_addr}\n").as_bytes())
                                                 .await;
                                             let _ = write_half.flush().await;
                                             continue;
@@ -469,7 +469,7 @@ impl Actor for Shard {
                                                 }
                                                 Err(e) => {
                                                     let _ = write_half
-                                                        .write_all(format!("ERR {}\n", e).as_bytes())
+                                                        .write_all(format!("ERR {e}\n").as_bytes())
                                                         .await;
                                                 }
                                             }
@@ -485,12 +485,12 @@ impl Actor for Shard {
                                                     Ok(resp) => {
                                                         let empresa_total = resp.empresa_total;
                                                         let body = serde_json::to_string(&resp.saldos_tarjetas).unwrap();
-                                                        let out = format!("CONSULTAR_EMPRESA_RESP empresa_id={} total={} {}\n", emp_id, empresa_total, body);
-                                                        println!("[Shard] CONSULTAR_EMPRESA_RESP empresa_id={} total={} saldos={:?}", emp_id, empresa_total, resp.saldos_tarjetas);
+                                                        let out = format!("CONSULTAR_EMPRESA_RESP empresa_id={emp_id} total={empresa_total} {body}\n");
+                                                        println!("[Shard] CONSULTAR_EMPRESA_RESP empresa_id={emp_id} total={empresa_total} saldos={:?}", resp.saldos_tarjetas);
                                                         let _ = write_half.write_all(out.as_bytes()).await;
                                                     }
                                                     Err(e) => {
-                                                        let _ = write_half.write_all(format!("ERR {}\n", e).as_bytes()).await;
+                                                        let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
                                                     }
                                                 }
                                             }
@@ -507,12 +507,12 @@ impl Actor for Shard {
                                                 match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
                                                     Ok(resp) => {
                                                         let tarjeta_saldo: u64 = resp.saldos_tarjetas.get(&tar_id).copied().unwrap_or(0);
-                                                        let out = format!("CONSULTAR_TARJETA_RESP empresa_id={} tarjeta_id={} saldo={}\n", emp_id, tar_id, tarjeta_saldo);
-                                                        println!("[Shard] CONSULTAR_TARJETA_RESP empresa_id={} tarjeta_id={} saldo={}", emp_id, tar_id, tarjeta_saldo);
+                                                        let out = format!("CONSULTAR_TARJETA_RESP empresa_id={emp_id} tarjeta_id={tar_id} saldo={tarjeta_saldo}\n");
+                                                        println!("[Shard] CONSULTAR_TARJETA_RESP empresa_id={emp_id} tarjeta_id={tar_id} saldo={tarjeta_saldo}");
                                                         let _ = write_half.write_all(out.as_bytes()).await;
                                                     }
                                                     Err(e) => {
-                                                        let _ = write_half.write_all(format!("ERR {}\n", e).as_bytes()).await;
+                                                        let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
                                                     }
                                                 }
                                             }
@@ -570,13 +570,13 @@ impl Actor for Shard {
                                         }
                                     }
                                     other => {
-                                        let _ = write_half.write_all(format!("ERR unknown {}\n", other).as_bytes()).await;
+                                        let _ = write_half.write_all(format!("ERR unknown {other}\n").as_bytes()).await;
                                     }
                                 }
                                 let _ = write_half.flush().await;
                             }
                             Err(e) => {
-                                eprintln!("[Shard TCP] Read error {}: {}", peer, e);
+                                eprintln!("[Shard TCP] Read error {peer}: {e}");
                                 break;
                             }
                         }
@@ -636,14 +636,10 @@ impl Handler<TcpLine> for Shard {
     type Result = Option<String>;
 
     fn handle(&mut self, msg: TcpLine, _: &mut Context<Self>) -> Self::Result {
-        match msg.0.trim() {
-            "SAVE" => {
-                self.save_to_disk();
-                return Some("OK saved".to_string());
-            }
-            _ => {}
+        if msg.0.trim() == "SAVE" {
+            self.save_to_disk();
+            return Some("OK saved".to_string());
         }
-
         None
     }
 }

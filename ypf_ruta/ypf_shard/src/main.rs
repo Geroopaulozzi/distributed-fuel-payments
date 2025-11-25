@@ -35,7 +35,7 @@ async fn main() {
         .shards
         .iter()
         .find(|s| s.id == my_id)
-        .unwrap_or_else(|| panic!("No hay entrada para id={} en config", my_id));
+        .unwrap_or_else(|| panic!("No hay entrada para id={my_id} en config"));
 
     let peers: Vec<PeerInfo> = config
         .shards
