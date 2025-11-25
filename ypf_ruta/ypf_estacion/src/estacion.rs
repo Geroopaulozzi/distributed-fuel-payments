@@ -2,12 +2,7 @@ use actix::prelude::*;
 use std::collections::HashMap;
 use std::{fs, path::Path};
 use serde::{Serialize, Deserialize};
-
 use ypf_tcp::{TcpLine, spawn_listener, tcp_send};
-use tokio::{
-    net::TcpStream,
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-};
 
 use crate::surtidor::{
     Surtidor,
@@ -51,7 +46,7 @@ struct EstacionState {
 
 impl EstacionState {
     fn file_for(id: EstacionId) -> String {
-        format!("data/estacion_{}.json", id)
+        format!("data/estacion_{id}.json")
     }
 }
 
@@ -330,7 +325,7 @@ impl Actor for Estacion {
 
         // Listener TCP por estación
         let port = 4100u16.saturating_add(self.id as u16);
-        let listen_addr = format!("127.0.0.1:{}", port);
+        let listen_addr = format!("127.0.0.1:{port}");
         println!("[Estación {}] escuchando TCP en {}", self.id, listen_addr);
         spawn_listener(listen_addr, ctx.address().recipient());
     }
@@ -368,7 +363,7 @@ impl Handler<TcpLine> for Estacion {
                 let current_empresa_saldo = self.saldos_empresa.get(&empresa_id).copied().unwrap_or(0);
                 if current_empresa_saldo > nuevo {
                     // No podemos preparar si ya se superaría el límite
-                    return Some(format!("PREPARE_FAIL saldo_existe {}", current_empresa_saldo));
+                    return Some(format!("PREPARE_FAIL saldo_existe {current_empresa_saldo}"));
                 }
 
                 // Guardar cambio preparado y responder OK
@@ -395,7 +390,7 @@ impl Handler<TcpLine> for Estacion {
                 // Comprobar si la estación puede aceptar el nuevo límite de tarjeta
                 let current_tarjeta_saldo = self.saldos_tarjetas.get(&tarjeta_id).copied().unwrap_or(0);
                 if current_tarjeta_saldo > nuevo {
-                    return Some(format!("PREPARE_FAIL saldo_existe {}", current_tarjeta_saldo));
+                    return Some(format!("PREPARE_FAIL saldo_existe {current_tarjeta_saldo}"));
                 }
 
                 // Guardar cambio preparado y responder OK
@@ -752,7 +747,7 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
         match tcp_send(&host, &line).await {
             Ok(resp) => {
                 if resp.starts_with("OK ") {
-                    println!("[Estación] Venta aceptada por shard {}: {}", host, resp);
+                    println!("[Estación] Venta aceptada por shard {host}: {resp}");
                     return;
                 } else if resp.starts_with("NOT_LEADER ") {
                     let partes: Vec<&str> = resp.split_whitespace().collect();

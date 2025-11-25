@@ -57,7 +57,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                             let recipient = (*dest_clone).clone();
                             match recipient.send(TcpLine(clean.clone())).await {
                                 Ok(Some(resp)) => {
-                                    if let Err(e) = write_half.write_all(format!("{}\n", resp).as_bytes()).await {
+                                    if let Err(e) = write_half.write_all(format!("{resp}\n").as_bytes()).await {
                                         eprintln!("[TCP] Write response error {peer}: {e}");
                                         break;
                                     }
