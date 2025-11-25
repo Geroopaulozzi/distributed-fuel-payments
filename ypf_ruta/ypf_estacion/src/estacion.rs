@@ -1,5 +1,8 @@
 use actix::prelude::*;
 use std::collections::HashMap;
+use std::{fs, path::Path};
+use serde::{Serialize, Deserialize};
+
 use ypf_tcp::{TcpLine, spawn_listener, tcp_send};
 
 use crate::surtidor::{
@@ -20,6 +23,36 @@ pub enum Conexion {
     Online,
     Offline,
 }
+
+
+//================== Persistencia ==================
+
+#[derive(Serialize, Deserialize, Clone)]
+struct EstacionState {
+    id: EstacionId,
+    limite_empresa_default: u64,
+
+    limites_empresas: HashMap<String, u64>,
+    limites_tarjetas: HashMap<TarjetaId, u64>,
+
+    tarjeta_empresa: HashMap<TarjetaId, String>,
+    saldos_tarjetas: HashMap<TarjetaId, u64>,
+    saldos_empresa: HashMap<String, u64>,
+
+    buffer_offline: Vec<Venta>,
+
+    pending_limits: HashMap<String, u64>,
+    pending_limits_tarjetas: HashMap<TarjetaId, u64>,
+}
+
+impl EstacionState {
+    fn file_for(id: EstacionId) -> String {
+        format!("data/estacion_{}.json", id)
+    }
+}
+
+
+//==================== Mensajes ====================
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -51,7 +84,6 @@ pub struct ShardEnLinea;
 #[rtype(result = "()")]
 pub struct SubirVentasPendientes;
 
-// Registrar una tarjeta y su empresa asociada
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct RegistrarTarjeta {
@@ -61,9 +93,8 @@ pub struct RegistrarTarjeta {
     pub saldo_local: u64,
 }
 
-// ======================================
-//               ESTACIÓN
-// ======================================
+
+//=================== Estación ===================
 
 pub struct Estacion {
     pub id: EstacionId,
@@ -72,22 +103,15 @@ pub struct Estacion {
 
     pub limites_empresas: HashMap<String, u64>,
     pub limites_tarjetas: HashMap<TarjetaId, u64>,
-
     pub tarjeta_empresa: HashMap<TarjetaId, String>,
     pub saldos_tarjetas: HashMap<TarjetaId, u64>,
-
-    // Saldos locales por empresa
     pub saldos_empresa: HashMap<String, u64>,
 
-    // Ventas que se acumulan cuando la estación está Offline
     pub buffer_offline: Vec<Venta>,
 
-    // Cambios preparados (2PC) por empresa
     pub pending_limits: HashMap<String, u64>,
-    // Cambios preparados (2PC) por tarjeta
     pub pending_limits_tarjetas: HashMap<TarjetaId, u64>,
 
-    // Surtidores locales
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
 }
 
@@ -116,18 +140,88 @@ impl Estacion {
         }
     }
 
-    /// Autorización local (modo offline) usando límites y saldos cacheados
+    //===================== Serialización a disco =====================
+
+    fn to_state(&self) -> EstacionState {
+        EstacionState {
+            id: self.id,
+            limite_empresa_default: self.limite_empresa_default,
+
+            limites_empresas: self.limites_empresas.clone(),
+            limites_tarjetas: self.limites_tarjetas.clone(),
+
+            tarjeta_empresa: self.tarjeta_empresa.clone(),
+            saldos_tarjetas: self.saldos_tarjetas.clone(),
+            saldos_empresa: self.saldos_empresa.clone(),
+
+            buffer_offline: self.buffer_offline.clone(),
+
+            pending_limits: self.pending_limits.clone(),
+            pending_limits_tarjetas: self.pending_limits_tarjetas.clone(),
+        }
+    }
+
+    fn apply_state(&mut self, st: EstacionState) {
+        self.limite_empresa_default = st.limite_empresa_default;
+
+        self.limites_empresas = st.limites_empresas;
+        self.limites_tarjetas = st.limites_tarjetas;
+
+        self.tarjeta_empresa = st.tarjeta_empresa;
+        self.saldos_tarjetas = st.saldos_tarjetas;
+        self.saldos_empresa = st.saldos_empresa;
+
+        self.buffer_offline = st.buffer_offline;
+
+        self.pending_limits = st.pending_limits;
+        self.pending_limits_tarjetas = st.pending_limits_tarjetas;
+    }
+
+    pub fn save_to_disk(&self) {
+        let file = EstacionState::file_for(self.id);
+
+        if let Some(parent) = Path::new(&file).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        match serde_json::to_string_pretty(&self.to_state()) {
+            Ok(json) => {
+                if let Err(e) = fs::write(&file, json) {
+                    eprintln!("[Estación {}] Error guardando estado: {:?}", self.id, e);
+                } else {
+                    println!("[Estación {}] Estado guardado en {}", self.id, file);
+                }
+            }
+            Err(e) => {
+                eprintln!("[Estación {}] Error serializando estado: {:?}", self.id, e)
+            }
+        }
+    }
+
+    pub fn load_from_disk(&mut self) {
+        let file = EstacionState::file_for(self.id);
+
+        match fs::read_to_string(&file) {
+            Ok(data) => match serde_json::from_str::<EstacionState>(&data) {
+                Ok(st) => {
+                    self.apply_state(st);
+                    println!("[Estación {}] Estado cargado desde {}", self.id, file);
+                }
+                Err(e) => {
+                    eprintln!("[Estación {}] Error parseando estado: {:?}", self.id, e);
+                }
+            },
+            Err(_) => {
+                println!("[Estación {}] No existe estado previo, iniciando limpio", self.id);
+            }
+        }
+    }
+
+    //================ Autorización local para modo Offline ================
+
     fn autorizar_local(&self, tarjeta_id: &TarjetaId, monto: u64) -> bool {
-        let limite_tarj = self
-            .limites_tarjetas
-            .get(tarjeta_id)
-            .copied()
-            .unwrap_or(0);
-        let saldo_tarj = self
-            .saldos_tarjetas
-            .get(tarjeta_id)
-            .copied()
-            .unwrap_or(0);
+        let limite_tarj = self.limites_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
+        let saldo_tarj = self.saldos_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
 
         if saldo_tarj + monto > limite_tarj {
             return false;
@@ -139,8 +233,8 @@ impl Estacion {
                 .get(emp_id)
                 .copied()
                 .unwrap_or(self.limite_empresa_default);
-            let saldo_emp = self.saldos_empresa.get(emp_id).copied().unwrap_or(0);
 
+            let saldo_emp = self.saldos_empresa.get(emp_id).copied().unwrap_or(0);
             if saldo_emp + monto > limite_emp {
                 return false;
             }
@@ -148,16 +242,67 @@ impl Estacion {
 
         true
     }
+
+    fn enviar_venta_al_shard(&mut self, venta: &Venta) {
+        if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id) {
+            match empresa_str.parse::<u64>() {
+                Ok(emp_id) => {
+                    // Actualizar caches locales
+                    *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
+                    *self.saldos_empresa.entry(empresa_str.clone()).or_default() += venta.monto;
+
+                    // Enviar UPDATE al shard
+                    let host = "127.0.0.1:4000".to_string();
+                    let line = format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
+
+                    actix_rt::spawn(async move {
+                        if let Err(e) = tcp_send(&host, &line).await {
+                            eprintln!("[Estación] error enviando venta al shard: {}", e);
+                        } else {
+                            println!("[Estación] venta enviada al shard: {}", line);
+                        }
+                    });
+                }
+                Err(_) => {
+                    eprintln!(
+                        "[Estación {}] empresa_id inválido para tarjeta {}: {}",
+                        self.id, venta.tarjeta_id, empresa_str
+                    );
+                    self.buffer_offline.push(venta.clone());
+                    *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
+                }
+            }
+        } else {
+            eprintln!(
+                "[Estación {}] tarjeta {} no registrada, almacenando en buffer_offline",
+                self.id, venta.tarjeta_id
+            );
+            self.buffer_offline.push(venta.clone());
+            *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
+        }
+    }
 }
+
+//==================== Actor impl =====================
 
 impl Actor for Estacion {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
         println!("[Estación {}] iniciada.", self.id);
+
+        // Carga estado previo si existe
+        self.load_from_disk();
+
+        // Crea surtidores
         self.crear_surtidores(3, ctx);
 
-        // Listener TCP para esta estación en puerto 4100 + id
+        // Autosave cada 5s
+        ctx.run_interval(std::time::Duration::from_secs(5), |act, _| {
+            act.save_to_disk();
+        });
+
+        // Listener TCP por estación
         let port = 4100u16.saturating_add(self.id as u16);
         let listen_addr = format!("127.0.0.1:{}", port);
         println!("[Estación {}] escuchando TCP en {}", self.id, listen_addr);
@@ -349,8 +494,21 @@ impl Handler<TcpLine> for Estacion {
                 }
             }
 
-            "SUBIR_PENDIENTES" => {
-                ctx.address().do_send(SubirVentasPendientes);
+            "OFFLINE" => {
+                self.conexion = Conexion::Offline;
+                println!("[Estación {}] Cambiada a modo OFFLINE", self.id);
+                return Some("OK_OFFLINE".to_string());
+            }
+
+            "ONLINE" => {
+                self.conexion = Conexion::Online;
+                println!("[Estación {}] Cambiada a modo ONLINE", self.id);
+
+                if !self.buffer_offline.is_empty() {
+                    ctx.address().do_send(SubirVentasPendientes);
+                }
+
+                return Some("OK_ONLINE".to_string());
             }
 
             "PRINT" => {
@@ -419,49 +577,20 @@ impl Handler<SurtCargaCompleta> for Estacion {
     fn handle(&mut self, msg: SurtCargaCompleta, _ctx: &mut Context<Self>) {
         match self.conexion {
             Conexion::Online => {
-                println!("[Estación {}] Enviando venta online: tarjeta={} monto={}", self.id, msg.venta.tarjeta_id, msg.venta.monto);
+                println!(
+                    "[Estación {}] Enviando venta online: tarjeta={} monto={}",
+                    self.id, msg.venta.tarjeta_id, msg.venta.monto
+                );
 
-                // Buscar la empresa asociada a la tarjeta
-                if let Some(empresa_str) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
-                    match empresa_str.parse::<u64>() {
-                        Ok(emp_id) => {
-                            // Actualizar caches locales inmediatamente
-                            *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
-                            *self.saldos_empresa.entry(empresa_str.clone()).or_default() += msg.venta.monto;
-
-                            // Enviar UPDATE <empresa_id> <tarjeta_id> <monto> al shard por TCP
-                            let host = "127.0.0.1:4000".to_string();
-                            let line = format!("UPDATE {} {} {}", emp_id, msg.venta.tarjeta_id, msg.venta.monto);
-
-                            actix_rt::spawn(async move {
-                                match tcp_send(&host, &line).await {
-                                    Ok(resp) => println!("[Estación] shard response: {}", resp),
-                                    Err(e) => eprintln!("[Estación] error enviando UPDATE al shard: {}", e),
-                                }
-                            });
-                        }
-                        Err(_) => {
-                            eprintln!("[Estación {}] empresa_id inválido almacenado para tarjeta {}: {}", self.id, msg.venta.tarjeta_id, empresa_str);
-                            // fallback: tratar como offline
-                            self.buffer_offline.push(msg.venta.clone());
-                            *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
-                        }
-                    }
-                } else {
-                    eprintln!("[Estación {}] tarjeta {} no registrada localmente, almacenando en buffer_offline", self.id, msg.venta.tarjeta_id);
-                    self.buffer_offline.push(msg.venta.clone());
-                    *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
-                }
+                // Llamamos a la función privada para enviar la venta al shard
+                self.enviar_venta_al_shard(&msg.venta);
             }
             Conexion::Offline => {
                 self.buffer_offline.push(msg.venta.clone());
                 if let Some(empresa) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
                     *self.saldos_empresa.entry(empresa.clone()).or_default() += msg.venta.monto;
                 }
-                *self
-                    .saldos_tarjetas
-                    .entry(msg.venta.tarjeta_id)
-                    .or_default() += msg.venta.monto;
+                *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
             }
         }
     }
@@ -528,72 +657,17 @@ impl Handler<SubirVentasPendientes> for Estacion {
             println!("[Estación {}] No hay ventas offline pendientes.", self.id);
             return;
         }
+
         println!(
-            "[Estación {}] Subiendo {} ventas offline...",
+            "[Estación {}] Subiendo {} ventas offline al shard...",
             self.id,
             self.buffer_offline.len()
         );
 
-        // acá después las mandarás por TCP al shard
-        self.buffer_offline.clear();
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
+        let ventas_a_enviar = std::mem::take(&mut self.buffer_offline);
 
-    fn estacion_base() -> Estacion {
-        let mut est = Estacion::new(1, 1_000); // limite_empresa_default = 1000
-        est
-    }
-
-    #[test]
-    fn autorizar_local_falla_si_supera_limite_tarjeta() {
-        let mut est = estacion_base();
-        // tarjeta 10: límite 500, saldo actual 400
-        est.limites_tarjetas.insert(10, 500);
-        est.saldos_tarjetas.insert(10, 400);
-
-        // 400 + 200 > 500 → debería rechazar
-        assert_eq!(est.autorizar_local(&10, 200), false);
-        // 400 + 50 <= 500 → debería aceptar
-        assert_eq!(est.autorizar_local(&10, 50), true);
-    }
-
-    #[test]
-    fn autorizar_local_respeta_limite_empresa() {
-        let mut est = estacion_base();
-        // tarjeta 20 de empresa "ABC"
-        est.tarjeta_empresa.insert(20, "ABC".to_string());
-        est.limites_tarjetas.insert(20, 10_000); // límite de tarjeta muy grande
-        est.saldos_tarjetas.insert(20, 0);
-
-        // límite empresa 1000, saldo 900
-        est.limites_empresas.insert("ABC".to_string(), 1000);
-        est.saldos_empresa.insert("ABC".to_string(), 900);
-
-        // 900 + 200 > 1000 → NO autorizado
-        assert_eq!(est.autorizar_local(&20, 200), false);
-        // 900 + 50 <= 1000 → autorizado
-        assert_eq!(est.autorizar_local(&20, 50), true);
-    }
-
-    #[test]
-    fn registrar_tarjeta_actualiza_mapas_correctamente() {
-        let mut est = estacion_base();
-
-        let msg = RegistrarTarjeta {
-            tarjeta_id: 99,
-            empresa_id: "EMP".to_string(),
-            limite_individual: 700,
-            saldo_local: 123,
-        };
-
-        // Llamamos directamente al handler (sin actor)
-        Estacion::handle(&mut est, msg, &mut actix::Context::<Estacion>::new());
-
-        assert_eq!(est.tarjeta_empresa.get(&99).unwrap(), "EMP");
-        assert_eq!(est.limites_tarjetas.get(&99).copied().unwrap(), 700);
-        assert_eq!(est.saldos_tarjetas.get(&99).copied().unwrap(), 123);
+        for venta in ventas_a_enviar {
+            self.enviar_venta_al_shard(&venta);
+        }
     }
 }

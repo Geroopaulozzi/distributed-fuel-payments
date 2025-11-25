@@ -1,11 +1,13 @@
 use actix::prelude::*;
 use std::collections::VecDeque;
 use std::time::Duration;
+use serde::{Serialize, Deserialize};
+
 
 pub type SurtidorId = u64;
 pub type TarjetaId = u64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Venta {
     pub tarjeta_id: TarjetaId,
     pub surtidor_id: SurtidorId,

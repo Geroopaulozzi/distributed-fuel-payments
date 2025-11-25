@@ -97,7 +97,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
     });
 }
 
-/// Enviar mensaje TCP con ACK, opcionalmente se pueden agregar retries
+/// Enviar mensaje TCP
 pub async fn tcp_send(addr: &str, msg: &str) -> io::Result<String> {
     let mut retries = 3;
     loop {
