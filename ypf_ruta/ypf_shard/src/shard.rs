@@ -55,6 +55,10 @@ pub struct UpdateSpending {
     pub monto: u64,
 }
 
+#[derive(Message)]
+#[rtype(result = "Option<String>")]
+pub struct GetLeaderAddr;
+
 #[derive(Debug, Clone)]
 pub struct RespuestaUpdate {
     pub ok: bool,
@@ -389,6 +393,7 @@ impl Actor for Shard {
                 };
 
                 let addr_clone = addr.clone();
+                let this_listen_addr = listen_addr.clone();
 
                 tokio::spawn(async move {
                     let (read_half, mut write_half) = socket.into_split();
@@ -429,16 +434,43 @@ impl Actor for Shard {
                                     }
 
                                     "UPDATE" if parts.len() >= 4 => {
+                                        // 1) Preguntamos al actor quién es el líder
+                                        let leader_addr = match addr_clone.send(GetLeaderAddr).await {
+                                            Ok(Some(addr)) => addr,
+                                            _ => {
+                                                // No sabemos quién es el líder todavía
+                                                let _ = write_half.write_all(b"ERR NO_LEADER\n").await;
+                                                let _ = write_half.flush().await;
+                                                continue;
+                                            }
+                                        };
+
+                                        // 2) Si el líder no soy yo, respondo NOT_LEADER y no proceso el update
+                                        if leader_addr != this_listen_addr {
+                                            let _ = write_half
+                                                .write_all(format!("NOT_LEADER {}\n", leader_addr).as_bytes())
+                                                .await;
+                                            let _ = write_half.flush().await;
+                                            continue;
+                                        }
+
+                                        // 3) Si llegamos acá, este nodo es el líder → procesamos como antes
                                         if let (Ok(emp), Ok(tar), Ok(monto)) =
                                             (parts[1].parse::<u64>(), parts[2].parse::<u64>(), parts[3].parse::<u64>())
                                         {
-                                            match addr_clone.send(UpdateSpending { empresa_id: emp, tarjeta_id: tar, monto }).await {
+                                            match addr_clone.send(UpdateSpending {
+                                                empresa_id: emp,
+                                                tarjeta_id: tar,
+                                                monto,
+                                            }).await {
                                                 Ok(resp) => {
                                                     let out = format!("OK {} {}\n", resp.empresa_total, resp.tarjeta_total);
                                                     let _ = write_half.write_all(out.as_bytes()).await;
                                                 }
                                                 Err(e) => {
-                                                    let _ = write_half.write_all(format!("ERR {}\n", e).as_bytes()).await;
+                                                    let _ = write_half
+                                                        .write_all(format!("ERR {}\n", e).as_bytes())
+                                                        .await;
                                                 }
                                             }
                                         }
@@ -707,5 +739,26 @@ impl Handler<HeartbeatMsg> for Shard {
         }
         self.en_eleccion = false;
         self.recibio_ok = false;
+    }
+}
+
+impl Handler<GetLeaderAddr> for Shard {
+    type Result = MessageResult<GetLeaderAddr>;
+
+    fn handle(&mut self, _msg: GetLeaderAddr, _ctx: &mut Context<Self>) -> Self::Result {
+        // Si yo soy el líder, devuelvo mi propia dirección
+        if self.leader_id == Some(self.id) {
+            return MessageResult(Some(self.listen_addr.clone()));
+        }
+
+        // Si conozco un líder distinto, busco su addr en peers
+        let addr = self.leader_id.and_then(|lid| {
+            self.peers
+                .iter()
+                .find(|p| p.id == lid)
+                .map(|p| p.addr.clone())
+        });
+
+        MessageResult(addr)
     }
 }
