@@ -157,12 +157,12 @@ impl Shard {
         match serde_json::to_string_pretty(&self.to_state()) {
             Ok(json) => {
                 if let Err(e) = fs::write(ShardState::FILE, json) {
-                    eprintln!("[Shard] Error guardando estado: {:?}", e);
+                    eprintln!("[Shard] Error guardando estado: {e:?}");
                 } else {
                     println!("[Shard] Estado guardado en {}", ShardState::FILE);
                 }
             }
-            Err(e) => eprintln!("[Shard] Error serializando estado: {:?}", e),
+            Err(e) => eprintln!("[Shard] Error serializando estado: {e:?}"),
         }
     }
 
@@ -173,7 +173,7 @@ impl Shard {
                     self.apply_state(st);
                     println!("[Shard] Estado cargado desde {}", ShardState::FILE);
                 }
-                Err(e) => eprintln!("[Shard] Error parseando estado: {:?}", e),
+                Err(e) => eprintln!("[Shard] Error parseando estado: {e:?}", ),
             },
             Err(_) => {
                 println!("[Shard] No existe estado previo — iniciando Shard limpio");
@@ -213,7 +213,7 @@ impl Shard {
 
 
     fn apply_update(&mut self, empresa_id: &EmpresaId, tarjeta_id: &TarjetaId, monto: u64) -> (u64, u64) {
-        let empresa = self.gastos.entry(*empresa_id).or_insert_with(HashMap::new);
+        let empresa = self.gastos.entry(*empresa_id).or_default();
         let tarjeta_total_ref = empresa.entry(*tarjeta_id).or_insert(0);
 
         *tarjeta_total_ref = tarjeta_total_ref.saturating_add(monto);
@@ -229,12 +229,12 @@ impl Shard {
             match TcpStream::connect(&addr).await {
                 Ok(mut stream) => {
                     if let Err(e) = stream.write_all(linea.as_bytes()).await {
-                        eprintln!("[Shard cluster] Error enviando a {}: {}", addr, e);
+                        eprintln!("[Shard cluster] Error enviando a {addr}: {e}");
                     }
                     let _ = stream.shutdown().await;
                 }
                 Err(e) => {
-                    eprintln!("[Shard cluster] No se pudo conectar a {}: {}", addr, e);
+                    eprintln!("[Shard cluster] No se pudo conectar a {addr}: {e}");
                 }
             }
         });
@@ -243,7 +243,7 @@ impl Shard {
     fn enviar_heartbeat_a_peers(&self) {
         let my_id = self.id;
         for peer in &self.peers {
-            let linea = format!("HEARTBEAT {}\n", my_id);
+            let linea = format!("HEARTBEAT {my_id}\n");
             println!(
                 "[Shard {}] Enviando HEARTBEAT a shard {} ({})",
                 self.id, peer.id, peer.addr
@@ -256,14 +256,14 @@ impl Shard {
         if let Some(peer) = self.peers.iter().find(|p| p.id == to_id) {
             let linea = format!("ELECTION_OK {}\n", self.id);
             println!(
-                "[Shard {}] Enviando ELECTION_OK a shard {} ({})",
-                self.id, to_id, peer.addr
+                "[Shard {}] Enviando ELECTION_OK a shard {to_id} ({})",
+                self.id,peer.addr
             );
             Self::enviar_linea_a_addr(peer.addr.clone(), linea);
         } else {
             println!(
-                "[Shard {}] No conozco peer {} para ELECTION_OK",
-                self.id, to_id
+                "[Shard {}] No conozco peer {to_id} para ELECTION_OK",
+                self.id
             );
         }
     }
@@ -271,7 +271,7 @@ impl Shard {
     fn anunciar_coordinator(&self) {
         let my_id = self.id;
         for peer in &self.peers {
-            let linea = format!("COORDINATOR {}\n", my_id);
+            let linea = format!("COORDINATOR {my_id}\n");
             println!(
                 "[Shard {}] Anunciando COORDINATOR a shard {} ({})",
                 self.id, peer.id, peer.addr
@@ -285,7 +285,7 @@ impl Shard {
         let peers_mayores: Vec<_> = self.peers.iter().filter(|p| p.id > my_id).cloned().collect();
 
         for peer in peers_mayores {
-            let linea = format!("ELECTION {}\n", my_id);
+            let linea = format!("ELECTION {my_id}\n");
             println!(
                 "[Shard {}] Enviando ELECTION a shard {} ({})",
                 self.id, peer.id, peer.addr
@@ -374,11 +374,11 @@ impl Actor for Shard {
         tokio::spawn(async move {
             let listener = match TcpListener::bind(&listen_addr).await {
                 Ok(l) => {
-                    println!("[Shard TCP] Listening on {}", listen_addr);
+                    println!("[Shard TCP] Listening on {listen_addr}");
                     l
                 }
                 Err(e) => {
-                    eprintln!("[Shard TCP] Bind error {}: {}", listen_addr, e);
+                    eprintln!("[Shard TCP] Bind error {listen_addr}: {e}");
                     return;
                 }
             };
@@ -387,7 +387,7 @@ impl Actor for Shard {
                 let (socket, peer) = match listener.accept().await {
                     Ok(x) => x,
                     Err(e) => {
-                        eprintln!("[Shard TCP] Accept error: {}", e);
+                        eprintln!("[Shard TCP] Accept error: {e}");
                         continue;
                     }
                 };
@@ -411,8 +411,7 @@ impl Actor for Shard {
                                 let cmd = line.trim();
                                 let parts: Vec<&str> = cmd.split_whitespace().collect();
 
-                                match parts.first().map(|s| *s).unwrap_or("") {
-
+                                match parts.first().copied().unwrap_or("") {
                                     "SAVE" => {
                                         addr_clone.do_send(TcpLine("SAVE".into()));
                                         let _ = write_half.write_all(b"OK saved\n").await;

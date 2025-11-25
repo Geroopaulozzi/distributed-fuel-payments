@@ -752,50 +752,45 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
         match tcp_send(&host, &line).await {
             Ok(resp) => {
                 if resp.starts_with("OK ") {
-                    println!("[Estación] Venta aceptada por shard {}: {}", host, resp);
+                    println!("[Estación] Venta aceptada por shard {host}: {resp}");
                     return;
                 } else if resp.starts_with("NOT_LEADER ") {
                     let partes: Vec<&str> = resp.split_whitespace().collect();
                     if partes.len() >= 2 {
                         let leader_addr = partes[1].to_string();
                         println!(
-                            "[Estación] {} no es líder, redirigiendo a {}",
-                            host, leader_addr
+                            "[Estación] {host} no es líder, redirigiendo a {leader_addr}",
                         );
                         match tcp_send(&leader_addr, &line).await {
                             Ok(resp2) => {
                                 if resp2.starts_with("OK ") {
                                     println!(
-                                        "[Estación] Venta aceptada por líder {}: {}",
-                                        leader_addr, resp2
+                                        "[Estación] Venta aceptada por líder {leader_addr}: {resp2}",
                                     );
                                     return;
                                 } else {
                                     eprintln!(
-                                        "[Estación] Respuesta inesperada de líder {}: {}",
-                                        leader_addr, resp2
+                                        "[Estación] Respuesta inesperada de líder {leader_addr}: {resp2}",
                                     );
                                 }
                             }
                             Err(e) => {
                                 eprintln!(
-                                    "[Estación] Error conectando a líder {}: {}",
-                                    leader_addr, e
+                                    "[Estación] Error conectando a líder {leader_addr}: {e}",
                                 );
                             }
                         }
                     } else {
                         eprintln!(
-                            "[Estación] NOT_LEADER mal formado desde {}: {}",
-                            host, resp
+                            "[Estación] NOT_LEADER mal formado desde {host}: {resp}"
                         );
                     }
                 } else {
-                    eprintln!("[Estación] Respuesta inesperada de {}: {}", host, resp);
+                    eprintln!("[Estación] Respuesta inesperada de {host}: {resp}");
                 }
             }
             Err(e) => {
-                eprintln!("[Estación] Error conectando a {}: {}", host, e);
+                eprintln!("[Estación] Error conectando a {host}: {e}");
             }
         }
     }
