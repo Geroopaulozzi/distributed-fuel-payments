@@ -1,8 +1,7 @@
 use actix::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::Duration;
-use serde::{Serialize, Deserialize};
-
 
 pub type SurtidorId = u64;
 pub type TarjetaId = u64;
@@ -267,4 +266,3 @@ mod tests {
         assert!(surtidor_addr.connected());
     }
 }
-

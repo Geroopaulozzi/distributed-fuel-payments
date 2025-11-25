@@ -1,8 +1,8 @@
 use actix::prelude::*;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use std::io;
 use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Message, Clone)]
 #[rtype(result = "Option<String>")]
@@ -51,13 +51,15 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
                             break;
                         }
                         Ok(_) => {
-                            let clean = line.trim_end_matches(&['\r','\n'][..]).to_string();
+                            let clean = line.trim_end_matches(&['\r', '\n'][..]).to_string();
 
                             // Enviar al actor y esperar respuesta opcional
                             let recipient = (*dest_clone).clone();
                             match recipient.send(TcpLine(clean.clone())).await {
                                 Ok(Some(resp)) => {
-                                    if let Err(e) = write_half.write_all(format!("{resp}\n").as_bytes()).await {
+                                    if let Err(e) =
+                                        write_half.write_all(format!("{resp}\n").as_bytes()).await
+                                    {
                                         eprintln!("[TCP] Write response error {peer}: {e}");
                                         break;
                                     }

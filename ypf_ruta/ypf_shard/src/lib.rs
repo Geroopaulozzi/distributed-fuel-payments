@@ -1,3 +1,3 @@
 pub mod shard;
 
-pub use shard::{Shard, Role, UpdateSpending, QueryEmpresa, RespuestaUpdate, RespuestaQuery};
+pub use shard::{QueryEmpresa, RespuestaQuery, RespuestaUpdate, Role, Shard, UpdateSpending};

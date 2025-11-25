@@ -1,8 +1,7 @@
 use actix::prelude::*;
 use std::collections::HashMap;
-use ypf_tcp::{TcpLine, tcp_send};
 use ypf_estacion::estacion::EstacionId;
-
+use ypf_tcp::{tcp_send, TcpLine};
 
 use serde::{Deserialize, Serialize};
 
@@ -99,7 +98,6 @@ impl Empresa {
         }
     }
 
-
     pub fn start_from_json(json: &str, path: &str) -> Result<Empresa, serde_json::Error> {
         use serde::Deserialize;
 
@@ -180,7 +178,6 @@ impl Empresa {
         ))
     }
 
-
     fn save_to_json(&self) {
         #[derive(serde::Serialize)]
         struct RawTarjeta {
@@ -198,7 +195,8 @@ impl Empresa {
             estaciones: std::collections::HashMap<String, String>,
         }
 
-        let tarjetas: Vec<RawTarjeta> = self.tarjetas
+        let tarjetas: Vec<RawTarjeta> = self
+            .tarjetas
             .values()
             .map(|t| RawTarjeta {
                 tarjeta_id: t.tarjeta_id,
@@ -207,7 +205,8 @@ impl Empresa {
             })
             .collect();
 
-        let estaciones: std::collections::HashMap<String, String> = self.estaciones
+        let estaciones: std::collections::HashMap<String, String> = self
+            .estaciones
             .iter()
             .map(|(id, host)| (id.to_string(), host.clone()))
             .collect();
@@ -222,12 +221,13 @@ impl Empresa {
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
             if let Err(e) = std::fs::write(self.json_path.clone(), json) {
-                eprintln!("[Empresa] Error escribiendo JSON en {}: {}", self.json_path, e);
+                eprintln!(
+                    "[Empresa] Error escribiendo JSON en {}: {}",
+                    self.json_path, e
+                );
             }
         }
-
     }
-
 
     // ================== Lector de terminal ==================
     fn spawn_terminal_reader(dest: Recipient<TcpLine>) {
@@ -279,7 +279,9 @@ impl Handler<TcpLine> for Empresa {
     fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
         let line = msg.0.trim();
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() { return None; }
+        if parts.is_empty() {
+            return None;
+        }
 
         match parts[0].to_uppercase().as_str() {
             "PRINT" => ctx.address().do_send(PrintState),
@@ -333,25 +335,36 @@ impl Handler<TcpLine> for Empresa {
 
             "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 2 => {
                 if let Ok(n) = parts[1].parse::<u64>() {
-                    ctx.address().do_send(CambiarLimiteEmpresa { nuevo_limite: n });
+                    ctx.address()
+                        .do_send(CambiarLimiteEmpresa { nuevo_limite: n });
                 }
             }
-            "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
-                match parts[1].parse::<u64>() {
-                    Ok(tid) => {
-                        if let Ok(n) = parts[2].parse::<u64>() {
-                            ctx.address().do_send(CambiarLimiteTarjeta { tarjeta_id: tid, nuevo_limite: n });
-                        } else {
-                            println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: nuevo_limite inválido: {}", self.empresa_id, parts[2]);
-                        }
+            "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => match parts[1].parse::<u64>() {
+                Ok(tid) => {
+                    if let Ok(n) = parts[2].parse::<u64>() {
+                        ctx.address().do_send(CambiarLimiteTarjeta {
+                            tarjeta_id: tid,
+                            nuevo_limite: n,
+                        });
+                    } else {
+                        println!(
+                            "[Empresa {}] CAMBIAR_LIMITE_TARJETA: nuevo_limite inválido: {}",
+                            self.empresa_id, parts[2]
+                        );
                     }
-                    Err(_) => println!("[Empresa {}] CAMBIAR_LIMITE_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
                 }
-            }
+                Err(_) => println!(
+                    "[Empresa {}] CAMBIAR_LIMITE_TARJETA: tarjeta_id inválida: {}",
+                    self.empresa_id, parts[1]
+                ),
+            },
             "TCP" if parts.len() >= 3 => {
                 let host = parts[1].to_string();
                 let mensaje = parts[2..].join(" ");
-                ctx.address().do_send(SendTcp { host, line: mensaje });
+                ctx.address().do_send(SendTcp {
+                    host,
+                    line: mensaje,
+                });
             }
             "CARGAR_VEHICULO" if parts.len() >= 5 => {
                 // Formato: CARGAR_VEHICULO <estacion_id> <surtidor_id> <tarjeta_id> <monto>
@@ -365,8 +378,7 @@ impl Handler<TcpLine> for Empresa {
                     Err(_) => {
                         println!(
                             "[Empresa {}] CARGAR_VEHICULO: estacion_id inválido: {}",
-                            self.empresa_id,
-                            estacion_id_str
+                            self.empresa_id, estacion_id_str
                         );
                         return None;
                     }
@@ -377,8 +389,7 @@ impl Handler<TcpLine> for Empresa {
                     Err(_) => {
                         println!(
                             "[Empresa {}] CARGAR_VEHICULO: surtidor_id inválido: {}",
-                            self.empresa_id,
-                            surtidor_id_str
+                            self.empresa_id, surtidor_id_str
                         );
                         return None;
                     }
@@ -389,8 +400,7 @@ impl Handler<TcpLine> for Empresa {
                     Err(_) => {
                         println!(
                             "[Empresa {}] CARGAR_VEHICULO: tarjeta_id inválido: {}",
-                            self.empresa_id,
-                            tarjeta_id_str
+                            self.empresa_id, tarjeta_id_str
                         );
                         return None;
                     }
@@ -401,17 +411,14 @@ impl Handler<TcpLine> for Empresa {
                     Err(_) => {
                         println!(
                             "[Empresa {}] CARGAR_VEHICULO: monto inválido: {}",
-                            self.empresa_id,
-                            monto_str
+                            self.empresa_id, monto_str
                         );
                         return None;
                     }
                 };
 
                 if let Some(host) = self.estaciones.get(&estacion_id) {
-                    let line = format!(
-                        "NUEVO_VEHICULO {surtidor_id} {tarjeta_id} {monto}",
-                    );
+                    let line = format!("NUEVO_VEHICULO {surtidor_id} {tarjeta_id} {monto}",);
 
                     ctx.address().do_send(SendTcp {
                         host: host.clone(),
@@ -420,12 +427,14 @@ impl Handler<TcpLine> for Empresa {
                 } else {
                     println!(
                         "[Empresa {}] CARGAR_VEHICULO: estación {} no conocida en self.estaciones",
-                        self.empresa_id,
-                        estacion_id
+                        self.empresa_id, estacion_id
                     );
                 }
             }
-            _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
+            _ => println!(
+                "[Empresa {}] Comando desconocido: {}",
+                self.empresa_id, line
+            ),
         }
 
         None
@@ -455,7 +464,10 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
         let nuevo = msg.nuevo_limite;
         let addr = ctx.address();
 
-        println!("[Empresa {}] Iniciando 2PC para nuevo límite = {}", self.empresa_id, nuevo);
+        println!(
+            "[Empresa {}] Iniciando 2PC para nuevo límite = {}",
+            self.empresa_id, nuevo
+        );
 
         actix_rt::spawn(async move {
             use tokio::time::{timeout, Duration};
@@ -476,24 +488,18 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
                             ok_hosts.push(host.clone());
                         } else {
                             prepare_ok = false;
-                            println!(
-                                "[Empresa {empresa_id}] PREPARE rechazado por {host}: {resp}"
-                            );
+                            println!("[Empresa {empresa_id}] PREPARE rechazado por {host}: {resp}");
                             break;
                         }
                     }
                     Ok(Err(e)) => {
                         prepare_ok = false;
-                        println!(
-                            "[Empresa {empresa_id}] Error TCP PREPARE a {host}: {e}"
-                        );
+                        println!("[Empresa {empresa_id}] Error TCP PREPARE a {host}: {e}");
                         break;
                     }
                     Err(_) => {
                         prepare_ok = false;
-                        println!(
-                            "[Empresa {empresa_id}] Timeout PREPARE a {host}"
-                        );
+                        println!("[Empresa {empresa_id}] Timeout PREPARE a {host}");
                         break;
                     }
                 }
@@ -510,9 +516,10 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
                 }
 
                 // Aplicar localmente
-                addr.do_send(ApplyLimiteEmpresa { nuevo_limite: nuevo });
+                addr.do_send(ApplyLimiteEmpresa {
+                    nuevo_limite: nuevo,
+                });
                 println!("[Empresa {empresa_id}] 2PC COMMIT aplicado localmente");
-
             } else {
                 // ---------- ABORT ----------
                 for host in ok_hosts.iter() {
@@ -525,7 +532,6 @@ impl Handler<CambiarLimiteEmpresa> for Empresa {
         });
     }
 }
-
 
 impl Handler<CambiarLimiteTarjeta> for Empresa {
     type Result = ();
@@ -551,9 +557,7 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
 
             // ================== PHASE 1: PREPARE ==================
             for host in estaciones.iter() {
-                let line = format!(
-                    "PREPARE_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}"
-                );
+                let line = format!("PREPARE_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}");
                 let send_fut = tcp_send(host, &line);
 
                 match timeout(Duration::from_secs(2), send_fut).await {
@@ -589,9 +593,7 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
             if prepare_ok {
                 // COMMIT en todas las estaciones
                 for host in estaciones.iter() {
-                    let line = format!(
-                        "COMMIT_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}"
-                    );
+                    let line = format!("COMMIT_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}");
                     let _ = tcp_send(host, &line).await;
                 }
 
@@ -606,18 +608,14 @@ impl Handler<CambiarLimiteTarjeta> for Empresa {
             } else {
                 // ABORT a las estaciones que habían respondido OK en el prepare
                 for host in ok_hosts.iter() {
-                    let line =
-                        format!("ABORT_CAMBIAR_LIMITE_TARJETA {tarjeta_id}");
+                    let line = format!("ABORT_CAMBIAR_LIMITE_TARJETA {tarjeta_id}");
                     let _ = tcp_send(host, &line).await;
                 }
-                println!(
-                    "[Empresa {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado"
-                );
+                println!("[Empresa {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado");
             }
         });
     }
 }
-
 
 impl Handler<ApplyLimiteTarjeta> for Empresa {
     type Result = ();
@@ -652,7 +650,6 @@ impl Handler<ApplyLimiteTarjeta> for Empresa {
     }
 }
 
-
 impl Handler<ConsultarSaldoEmpresa> for Empresa {
     type Result = ();
 
@@ -669,9 +666,15 @@ impl Handler<ConsultarSaldoTarjeta> for Empresa {
 
     fn handle(&mut self, msg: ConsultarSaldoTarjeta, _ctx: &mut Context<Self>) {
         if let Some(t) = self.tarjetas.get(&msg.tarjeta_id) {
-            println!("[Empresa {}] Saldo tarjeta {} = {}", self.empresa_id, msg.tarjeta_id, t.saldo_local);
+            println!(
+                "[Empresa {}] Saldo tarjeta {} = {}",
+                self.empresa_id, msg.tarjeta_id, t.saldo_local
+            );
         } else {
-            println!("[Empresa {}] Tarjeta {} no encontrada", self.empresa_id, msg.tarjeta_id);
+            println!(
+                "[Empresa {}] Tarjeta {} no encontrada",
+                self.empresa_id, msg.tarjeta_id
+            );
         }
     }
 }
@@ -701,7 +704,6 @@ impl Handler<ApplyLimiteEmpresa> for Empresa {
         self.save_to_json();
     }
 }
-
 
 impl Handler<SendTcp> for Empresa {
     type Result = ();

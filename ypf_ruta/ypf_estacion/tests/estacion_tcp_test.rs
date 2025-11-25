@@ -1,7 +1,7 @@
 use actix::prelude::*;
+use std::time::Duration;
 use ypf_estacion::estacion::{Estacion, EstacionId};
 use ypf_tcp::TcpLine;
-use std::time::Duration;
 
 /// Test de integración: enviar un TcpLine "NUEVO_VEHICULO" y ver que no crashea.
 #[actix_rt::test]

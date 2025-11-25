@@ -1,7 +1,7 @@
-use std::env;
-use std::fs;
 use actix::prelude::*;
 use empresa::empresa::Empresa;
+use std::env;
+use std::fs;
 
 #[actix_rt::main]
 async fn main() {
@@ -32,7 +32,8 @@ async fn main() {
     println!("Empresa iniciada. Puedes escribir comandos en la terminal.");
     println!("Presiona Ctrl+C para salir.");
 
-    tokio::signal::ctrl_c().await.expect("failed to listen for ctrl_c");
+    tokio::signal::ctrl_c()
+        .await
+        .expect("failed to listen for ctrl_c");
     println!("finalizando.");
-   
 }

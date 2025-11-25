@@ -2,7 +2,7 @@ use actix::prelude::*;
 use serde::Deserialize;
 use std::fs;
 
-use ypf_shard::shard::{Shard, Role, ShardId, PeerInfo};
+use ypf_shard::shard::{PeerInfo, Role, Shard, ShardId};
 
 #[derive(Deserialize, Clone)]
 struct ShardConfig {
@@ -26,8 +26,8 @@ async fn main() {
         .expect("ID debe ser un número");
 
     // Config desde archivo
-    let config_str = fs::read_to_string("cluster_config.json")
-        .expect("No se pudo leer cluster_config.json");
+    let config_str =
+        fs::read_to_string("cluster_config.json").expect("No se pudo leer cluster_config.json");
     let config: ClusterConfig =
         serde_json::from_str(&config_str).expect("cluster_config.json inválido");
 

@@ -1,16 +1,12 @@
 use actix::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::{fs, path::Path};
-use serde::{Serialize, Deserialize};
-use ypf_tcp::{TcpLine, spawn_listener, tcp_send};
+use ypf_tcp::{spawn_listener, tcp_send, TcpLine};
 
 use crate::surtidor::{
-    Surtidor,
-    NuevoVehiculo as SurtNuevoVehiculo,
-    VentaAutorizada as SurtVentaAutorizada,
-    AutoEnCola as SurtAutoEnCola,
-    CargaCompleta as SurtCargaCompleta,
-    Venta,
+    AutoEnCola as SurtAutoEnCola, CargaCompleta as SurtCargaCompleta,
+    NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta, VentaAutorizada as SurtVentaAutorizada,
 };
 
 pub type EstacionId = u64;
@@ -22,7 +18,6 @@ pub enum Conexion {
     Online,
     Offline,
 }
-
 
 //================== Persistencia ==================
 
@@ -49,7 +44,6 @@ impl EstacionState {
         format!("data/estacion_{id}.json")
     }
 }
-
 
 //==================== Mensajes ====================
 
@@ -91,7 +85,6 @@ pub struct RegistrarTarjeta {
     pub limite_individual: u64,
     pub saldo_local: u64,
 }
-
 
 //=================== Estación ===================
 
@@ -220,11 +213,13 @@ impl Estacion {
                 }
             },
             Err(_) => {
-                println!("[Estación {}] No existe estado previo, iniciando limpio", self.id);
+                println!(
+                    "[Estación {}] No existe estado previo, iniciando limpio",
+                    self.id
+                );
             }
         }
     }
-
 
     //================ Autorización local para modo Offline ================
 
@@ -276,10 +271,7 @@ impl Estacion {
                     *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
                     *self.saldos_empresa.entry(empresa_str.clone()).or_default() += venta.monto;
                     let hosts = self.hosts_para_envio();
-                    let line = format!(
-                        "UPDATE {} {} {}",
-                        emp_id, venta.tarjeta_id, venta.monto
-                    );
+                    let line = format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
                     actix_rt::spawn(async move {
                         enviar_update_con_failover(hosts, line).await;
                     });
@@ -360,7 +352,8 @@ impl Handler<TcpLine> for Estacion {
                 };
 
                 // Comprobar si la estación puede aceptar el nuevo límite
-                let current_empresa_saldo = self.saldos_empresa.get(&empresa_id).copied().unwrap_or(0);
+                let current_empresa_saldo =
+                    self.saldos_empresa.get(&empresa_id).copied().unwrap_or(0);
                 if current_empresa_saldo > nuevo {
                     // No podemos preparar si ya se superaría el límite
                     return Some(format!("PREPARE_FAIL saldo_existe {current_empresa_saldo}"));
@@ -368,7 +361,10 @@ impl Handler<TcpLine> for Estacion {
 
                 // Guardar cambio preparado y responder OK
                 self.pending_limits.insert(empresa_id.clone(), nuevo);
-                println!("[Estación {}] PREPARE OK para empresa {} nuevo_limite={}", self.id, empresa_id, nuevo);
+                println!(
+                    "[Estación {}] PREPARE OK para empresa {} nuevo_limite={}",
+                    self.id, empresa_id, nuevo
+                );
                 return Some("PREPARE_OK".to_string());
             }
 
@@ -388,14 +384,18 @@ impl Handler<TcpLine> for Estacion {
                 };
 
                 // Comprobar si la estación puede aceptar el nuevo límite de tarjeta
-                let current_tarjeta_saldo = self.saldos_tarjetas.get(&tarjeta_id).copied().unwrap_or(0);
+                let current_tarjeta_saldo =
+                    self.saldos_tarjetas.get(&tarjeta_id).copied().unwrap_or(0);
                 if current_tarjeta_saldo > nuevo {
                     return Some(format!("PREPARE_FAIL saldo_existe {current_tarjeta_saldo}"));
                 }
 
                 // Guardar cambio preparado y responder OK
                 self.pending_limits_tarjetas.insert(tarjeta_id, nuevo);
-                println!("[Estación {}] PREPARE OK tarjeta {} nuevo_limite={}", self.id, tarjeta_id, nuevo);
+                println!(
+                    "[Estación {}] PREPARE OK tarjeta {} nuevo_limite={}",
+                    self.id, tarjeta_id, nuevo
+                );
                 return Some("PREPARE_OK".to_string());
             }
 
@@ -413,7 +413,10 @@ impl Handler<TcpLine> for Estacion {
                 // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
                 self.limites_empresas.insert(empresa_id.clone(), nuevo);
                 self.pending_limits.remove(&empresa_id);
-                println!("[Estación {}] COMMIT aplicado para empresa {} nuevo_limite={}", self.id, parts[1], nuevo);
+                println!(
+                    "[Estación {}] COMMIT aplicado para empresa {} nuevo_limite={}",
+                    self.id, parts[1], nuevo
+                );
                 return Some("COMMIT_OK".to_string());
             }
 
@@ -424,7 +427,10 @@ impl Handler<TcpLine> for Estacion {
                 }
                 let empresa_id = parts[1].to_string();
                 self.pending_limits.remove(&empresa_id);
-                println!("[Estación {}] ABORT recibido para empresa {}", self.id, empresa_id);
+                println!(
+                    "[Estación {}] ABORT recibido para empresa {}",
+                    self.id, empresa_id
+                );
                 return Some("ABORTED".to_string());
             }
             // Abort/Commit para tarjeta
@@ -445,7 +451,10 @@ impl Handler<TcpLine> for Estacion {
                 // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
                 self.limites_tarjetas.insert(tarjeta_id, nuevo);
                 self.pending_limits_tarjetas.remove(&tarjeta_id);
-                println!("[Estación {}] COMMIT aplicado para tarjeta {} nuevo_limite={}", self.id, tarjeta_id, nuevo);
+                println!(
+                    "[Estación {}] COMMIT aplicado para tarjeta {} nuevo_limite={}",
+                    self.id, tarjeta_id, nuevo
+                );
                 return Some("COMMIT_OK".to_string());
             }
 
@@ -459,7 +468,10 @@ impl Handler<TcpLine> for Estacion {
                     Err(_) => return Some("ABORT_FAIL invalid_tarjeta".to_string()),
                 };
                 self.pending_limits_tarjetas.remove(&tarjeta_id);
-                println!("[Estación {}] ABORT recibido para tarjeta {}", self.id, tarjeta_id);
+                println!(
+                    "[Estación {}] ABORT recibido para tarjeta {}",
+                    self.id, tarjeta_id
+                );
                 return Some("ABORTED".to_string());
             }
             // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
@@ -589,10 +601,7 @@ impl Handler<TcpLine> for Estacion {
                 }
             }
             _ => {
-                println!(
-                    "[Estación {}] comando TCP desconocido: '{}'",
-                    self.id, line
-                );
+                println!("[Estación {}] comando TCP desconocido: '{}'", self.id, line);
             }
         }
 
@@ -660,7 +669,10 @@ impl Handler<SurtCargaCompleta> for Estacion {
                 if let Some(empresa) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
                     *self.saldos_empresa.entry(empresa.clone()).or_default() += msg.venta.monto;
                 }
-                *self.saldos_tarjetas.entry(msg.venta.tarjeta_id).or_default() += msg.venta.monto;
+                *self
+                    .saldos_tarjetas
+                    .entry(msg.venta.tarjeta_id)
+                    .or_default() += msg.venta.monto;
             }
         }
     }
@@ -700,8 +712,7 @@ impl Handler<RegistrarTarjeta> for Estacion {
             .insert(msg.tarjeta_id, msg.empresa_id.clone());
         self.limites_tarjetas
             .insert(msg.tarjeta_id, msg.limite_individual);
-        self.saldos_tarjetas
-            .insert(msg.tarjeta_id, msg.saldo_local);
+        self.saldos_tarjetas.insert(msg.tarjeta_id, msg.saldo_local);
 
         println!(
             "[Estación {}] Registrada tarjeta {} → empresa {} (límite {}, saldo {})",
@@ -753,9 +764,7 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
                     let partes: Vec<&str> = resp.split_whitespace().collect();
                     if partes.len() >= 2 {
                         let leader_addr = partes[1].to_string();
-                        println!(
-                            "[Estación] {host} no es líder, redirigiendo a {leader_addr}",
-                        );
+                        println!("[Estación] {host} no es líder, redirigiendo a {leader_addr}",);
                         match tcp_send(&leader_addr, &line).await {
                             Ok(resp2) => {
                                 if resp2.starts_with("OK ") {
@@ -770,15 +779,11 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
                                 }
                             }
                             Err(e) => {
-                                eprintln!(
-                                    "[Estación] Error conectando a líder {leader_addr}: {e}",
-                                );
+                                eprintln!("[Estación] Error conectando a líder {leader_addr}: {e}",);
                             }
                         }
                     } else {
-                        eprintln!(
-                            "[Estación] NOT_LEADER mal formado desde {host}: {resp}"
-                        );
+                        eprintln!("[Estación] NOT_LEADER mal formado desde {host}: {resp}");
                     }
                 } else {
                     eprintln!("[Estación] Respuesta inesperada de {host}: {resp}");

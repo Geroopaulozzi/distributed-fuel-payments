@@ -1,13 +1,13 @@
 use actix::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use ypf_tcp::TcpLine;
-use serde::{Serialize, Deserialize};
-use tokio::{
-    net::{TcpListener,TcpStream},
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader}
-};
-use std::{fs, path::Path};
 use std::time::{Duration, Instant};
+use std::{fs, path::Path};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+};
+use ypf_tcp::TcpLine;
 
 // ===============================
 //           Tipos
@@ -36,7 +36,6 @@ pub enum Role {
 struct ShardState {
     role: Role,
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
-
 }
 
 impl ShardState {
@@ -101,7 +100,6 @@ pub struct CoordinatorMsg {
 pub struct HeartbeatMsg {
     pub leader_id: ShardId,
 }
-
 
 // ===============================
 //             SHARD
@@ -173,7 +171,7 @@ impl Shard {
                     self.apply_state(st);
                     println!("[Shard] Estado cargado desde {}", ShardState::FILE);
                 }
-                Err(e) => eprintln!("[Shard] Error parseando estado: {e:?}", ),
+                Err(e) => eprintln!("[Shard] Error parseando estado: {e:?}",),
             },
             Err(_) => {
                 println!("[Shard] No existe estado previo — iniciando Shard limpio");
@@ -204,15 +202,18 @@ impl Shard {
                         self.leader_id = None;
                         self.iniciar_eleccion(ctx);
                     }
-                    _ => {
-                    }
+                    _ => {}
                 }
             }
         }
     }
 
-
-    fn apply_update(&mut self, empresa_id: &EmpresaId, tarjeta_id: &TarjetaId, monto: u64) -> (u64, u64) {
+    fn apply_update(
+        &mut self,
+        empresa_id: &EmpresaId,
+        tarjeta_id: &TarjetaId,
+        monto: u64,
+    ) -> (u64, u64) {
         let empresa = self.gastos.entry(*empresa_id).or_default();
         let tarjeta_total_ref = empresa.entry(*tarjeta_id).or_insert(0);
 
@@ -257,7 +258,7 @@ impl Shard {
             let linea = format!("ELECTION_OK {}\n", self.id);
             println!(
                 "[Shard {}] Enviando ELECTION_OK a shard {to_id} ({})",
-                self.id,peer.addr
+                self.id, peer.addr
             );
             Self::enviar_linea_a_addr(peer.addr.clone(), linea);
         } else {
@@ -282,7 +283,12 @@ impl Shard {
 
     fn enviar_election_a_peers_mayores(&self) {
         let my_id = self.id;
-        let peers_mayores: Vec<_> = self.peers.iter().filter(|p| p.id > my_id).cloned().collect();
+        let peers_mayores: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|p| p.id > my_id)
+            .cloned()
+            .collect();
 
         for peer in peers_mayores {
             let linea = format!("ELECTION {my_id}\n");
@@ -419,52 +425,21 @@ impl Actor for Shard {
 
                                     "QUERY" if parts.len() >= 2 => {
                                         if let Ok(emp_id) = parts[1].parse::<u64>() {
-                                            match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
+                                            match addr_clone
+                                                .send(QueryEmpresa { empresa_id: emp_id })
+                                                .await
+                                            {
                                                 Ok(resp) => {
-                                                    let body = serde_json::to_string(&resp.saldos_tarjetas).unwrap();
-                                                    let out = format!("OK {} {body}\n", resp.empresa_total);
-                                                    let _ = write_half.write_all(out.as_bytes()).await;
-                                                }
-                                                Err(e) => {
-                                                    let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    "UPDATE" if parts.len() >= 4 => {
-                                        // 1) Preguntamos al actor quién es el líder
-                                        let leader_addr = match addr_clone.send(GetLeaderAddr).await {
-                                            Ok(Some(addr)) => addr,
-                                            _ => {
-                                                // No sabemos quién es el líder todavía
-                                                let _ = write_half.write_all(b"ERR NO_LEADER\n").await;
-                                                let _ = write_half.flush().await;
-                                                continue;
-                                            }
-                                        };
-
-                                        // 2) Si el líder no soy yo, respondo NOT_LEADER y no proceso el update
-                                        if leader_addr != this_listen_addr {
-                                            let _ = write_half
-                                                .write_all(format!("NOT_LEADER {leader_addr}\n").as_bytes())
-                                                .await;
-                                            let _ = write_half.flush().await;
-                                            continue;
-                                        }
-
-                                        // 3) Si llegamos acá, este nodo es el líder → procesamos como antes
-                                        if let (Ok(emp), Ok(tar), Ok(monto)) =
-                                            (parts[1].parse::<u64>(), parts[2].parse::<u64>(), parts[3].parse::<u64>())
-                                        {
-                                            match addr_clone.send(UpdateSpending {
-                                                empresa_id: emp,
-                                                tarjeta_id: tar,
-                                                monto,
-                                            }).await {
-                                                Ok(resp) => {
-                                                    let out = format!("OK {} {}\n", resp.empresa_total, resp.tarjeta_total);
-                                                    let _ = write_half.write_all(out.as_bytes()).await;
+                                                    let body = serde_json::to_string(
+                                                        &resp.saldos_tarjetas,
+                                                    )
+                                                    .unwrap();
+                                                    let out = format!(
+                                                        "OK {} {body}\n",
+                                                        resp.empresa_total
+                                                    );
+                                                    let _ =
+                                                        write_half.write_all(out.as_bytes()).await;
                                                 }
                                                 Err(e) => {
                                                     let _ = write_half
@@ -475,26 +450,102 @@ impl Actor for Shard {
                                         }
                                     }
 
-                                     // CONSULTAR_EMPRESA <empresa_id>
+                                    "UPDATE" if parts.len() >= 4 => {
+                                        // 1) Preguntamos al actor quién es el líder
+                                        let leader_addr = match addr_clone.send(GetLeaderAddr).await
+                                        {
+                                            Ok(Some(addr)) => addr,
+                                            _ => {
+                                                // No sabemos quién es el líder todavía
+                                                let _ =
+                                                    write_half.write_all(b"ERR NO_LEADER\n").await;
+                                                let _ = write_half.flush().await;
+                                                continue;
+                                            }
+                                        };
+
+                                        // 2) Si el líder no soy yo, respondo NOT_LEADER y no proceso el update
+                                        if leader_addr != this_listen_addr {
+                                            let _ = write_half
+                                                .write_all(
+                                                    format!("NOT_LEADER {leader_addr}\n")
+                                                        .as_bytes(),
+                                                )
+                                                .await;
+                                            let _ = write_half.flush().await;
+                                            continue;
+                                        }
+
+                                        // 3) Si llegamos acá, este nodo es el líder → procesamos como antes
+                                        if let (Ok(emp), Ok(tar), Ok(monto)) = (
+                                            parts[1].parse::<u64>(),
+                                            parts[2].parse::<u64>(),
+                                            parts[3].parse::<u64>(),
+                                        ) {
+                                            match addr_clone
+                                                .send(UpdateSpending {
+                                                    empresa_id: emp,
+                                                    tarjeta_id: tar,
+                                                    monto,
+                                                })
+                                                .await
+                                            {
+                                                Ok(resp) => {
+                                                    let out = format!(
+                                                        "OK {} {}\n",
+                                                        resp.empresa_total, resp.tarjeta_total
+                                                    );
+                                                    let _ =
+                                                        write_half.write_all(out.as_bytes()).await;
+                                                }
+                                                Err(e) => {
+                                                    let _ = write_half
+                                                        .write_all(format!("ERR {e}\n").as_bytes())
+                                                        .await;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // CONSULTAR_EMPRESA <empresa_id>
                                     "CONSULTAR_EMPRESA" if parts.len() >= 2 => {
                                         match parts[1].parse::<u64>() {
                                             Ok(emp_id) => {
-                                                let saldos = addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await;
+                                                let saldos = addr_clone
+                                                    .send(QueryEmpresa { empresa_id: emp_id })
+                                                    .await;
                                                 match saldos {
                                                     Ok(resp) => {
                                                         let empresa_total = resp.empresa_total;
-                                                        let body = serde_json::to_string(&resp.saldos_tarjetas).unwrap();
+                                                        let body = serde_json::to_string(
+                                                            &resp.saldos_tarjetas,
+                                                        )
+                                                        .unwrap();
                                                         let out = format!("CONSULTAR_EMPRESA_RESP empresa_id={emp_id} total={empresa_total} {body}\n");
                                                         println!("[Shard] CONSULTAR_EMPRESA_RESP empresa_id={emp_id} total={empresa_total} saldos={:?}", resp.saldos_tarjetas);
-                                                        let _ = write_half.write_all(out.as_bytes()).await;
+                                                        let _ = write_half
+                                                            .write_all(out.as_bytes())
+                                                            .await;
                                                     }
                                                     Err(e) => {
-                                                        let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
+                                                        let _ = write_half
+                                                            .write_all(
+                                                                format!("ERR {e}\n").as_bytes(),
+                                                            )
+                                                            .await;
                                                     }
                                                 }
                                             }
                                             Err(_) => {
-                                                let _ = write_half.write_all(format!("ERR invalid_empresa_id {}\n", parts[1]).as_bytes()).await;
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_empresa_id {}\n",
+                                                            parts[1]
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
                                             }
                                         }
                                     }
@@ -503,23 +554,52 @@ impl Actor for Shard {
                                     "CONSULTAR_TARJETA" if parts.len() >= 3 => {
                                         match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
                                             (Ok(emp_id), Ok(tar_id)) => {
-                                                match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
+                                                match addr_clone
+                                                    .send(QueryEmpresa { empresa_id: emp_id })
+                                                    .await
+                                                {
                                                     Ok(resp) => {
-                                                        let tarjeta_saldo: u64 = resp.saldos_tarjetas.get(&tar_id).copied().unwrap_or(0);
+                                                        let tarjeta_saldo: u64 = resp
+                                                            .saldos_tarjetas
+                                                            .get(&tar_id)
+                                                            .copied()
+                                                            .unwrap_or(0);
                                                         let out = format!("CONSULTAR_TARJETA_RESP empresa_id={emp_id} tarjeta_id={tar_id} saldo={tarjeta_saldo}\n");
                                                         println!("[Shard] CONSULTAR_TARJETA_RESP empresa_id={emp_id} tarjeta_id={tar_id} saldo={tarjeta_saldo}");
-                                                        let _ = write_half.write_all(out.as_bytes()).await;
+                                                        let _ = write_half
+                                                            .write_all(out.as_bytes())
+                                                            .await;
                                                     }
                                                     Err(e) => {
-                                                        let _ = write_half.write_all(format!("ERR {e}\n").as_bytes()).await;
+                                                        let _ = write_half
+                                                            .write_all(
+                                                                format!("ERR {e}\n").as_bytes(),
+                                                            )
+                                                            .await;
                                                     }
                                                 }
                                             }
                                             (Err(_), _) => {
-                                                let _ = write_half.write_all(format!("ERR invalid_empresa_id {}\n", parts[1]).as_bytes()).await;
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_empresa_id {}\n",
+                                                            parts[1]
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
                                             }
                                             (_, Err(_)) => {
-                                                let _ = write_half.write_all(format!("ERR invalid_tarjeta_id {}\n", parts[2]).as_bytes()).await;
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_tarjeta_id {}\n",
+                                                            parts[2]
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
                                             }
                                         }
                                     }
@@ -531,7 +611,10 @@ impl Actor for Shard {
                                             let _ = write_half.write_all(b"OK ELECTION\n").await;
                                         } else {
                                             let _ = write_half
-                                                .write_all(format!("ERR invalid_from_id {}\n", parts[1]).as_bytes())
+                                                .write_all(
+                                                    format!("ERR invalid_from_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
                                                 .await;
                                         }
                                     }
@@ -542,7 +625,10 @@ impl Actor for Shard {
                                             let _ = write_half.write_all(b"OK ELECTION_OK\n").await;
                                         } else {
                                             let _ = write_half
-                                                .write_all(format!("ERR invalid_from_id {}\n", parts[1]).as_bytes())
+                                                .write_all(
+                                                    format!("ERR invalid_from_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
                                                 .await;
                                         }
                                     }
@@ -553,7 +639,10 @@ impl Actor for Shard {
                                             let _ = write_half.write_all(b"OK COORDINATOR\n").await;
                                         } else {
                                             let _ = write_half
-                                                .write_all(format!("ERR invalid_leader_id {}\n", parts[1]).as_bytes())
+                                                .write_all(
+                                                    format!("ERR invalid_leader_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
                                                 .await;
                                         }
                                     }
@@ -564,12 +653,17 @@ impl Actor for Shard {
                                             let _ = write_half.write_all(b"OK HEARTBEAT\n").await;
                                         } else {
                                             let _ = write_half
-                                                .write_all(format!("ERR invalid_leader_id {}\n", parts[1]).as_bytes())
+                                                .write_all(
+                                                    format!("ERR invalid_leader_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
                                                 .await;
                                         }
                                     }
                                     other => {
-                                        let _ = write_half.write_all(format!("ERR unknown {other}\n").as_bytes()).await;
+                                        let _ = write_half
+                                            .write_all(format!("ERR unknown {other}\n").as_bytes())
+                                            .await;
                                     }
                                 }
                                 let _ = write_half.flush().await;
@@ -596,13 +690,22 @@ impl Handler<UpdateSpending> for Shard {
 
     fn handle(&mut self, msg: UpdateSpending, _: &mut Context<Self>) -> Self::Result {
         if let Role::Replica = self.role {
-            let empresa_total = self.gastos.get(&msg.empresa_id)
-                .map(|m| m.values().sum()).unwrap_or(0);
-            let tarjeta_total = self.gastos.get(&msg.empresa_id)
+            let empresa_total = self
+                .gastos
+                .get(&msg.empresa_id)
+                .map(|m| m.values().sum())
+                .unwrap_or(0);
+            let tarjeta_total = self
+                .gastos
+                .get(&msg.empresa_id)
                 .and_then(|m| m.get(&msg.tarjeta_id).copied())
                 .unwrap_or(0);
 
-            return MessageResult(RespuestaUpdate { ok: true, empresa_total, tarjeta_total });
+            return MessageResult(RespuestaUpdate {
+                ok: true,
+                empresa_total,
+                tarjeta_total,
+            });
         }
 
         let (empresa_total, tarjeta_total) =
@@ -620,8 +723,11 @@ impl Handler<QueryEmpresa> for Shard {
     type Result = MessageResult<QueryEmpresa>;
 
     fn handle(&mut self, msg: QueryEmpresa, _: &mut Context<Self>) -> Self::Result {
-        let saldos =
-            self.gastos.get(&msg.empresa_id).cloned().unwrap_or_default();
+        let saldos = self
+            .gastos
+            .get(&msg.empresa_id)
+            .cloned()
+            .unwrap_or_default();
         let total = saldos.values().copied().sum();
 
         MessageResult(RespuestaQuery {
