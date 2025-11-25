@@ -138,9 +138,9 @@ impl Estacion {
             buffer_offline: Vec::new(),
             surtidores: HashMap::new(),
             shard_hosts: vec![
-                "127.0.0.1:4000".to_string(),
                 "127.0.0.1:4001".to_string(),
                 "127.0.0.1:4002".to_string(),
+                "127.0.0.1:4003".to_string(),
             ],
             next_shard_idx: 0,
         }

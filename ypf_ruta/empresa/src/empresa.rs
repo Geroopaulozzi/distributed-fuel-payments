@@ -286,41 +286,53 @@ impl Handler<TcpLine> for Empresa {
         match parts[0].to_uppercase().as_str() {
             "PRINT" => ctx.address().do_send(PrintState),
             "CONSULTAR_EMPRESA" => {
-                // Si se pasa un host: CONSULTAR_EMPRESA <host>
-                // entonces delegamos al shard vía TCP: enviamos `CONSULTAR_EMPRESA <empresa_id>`
                 if parts.len() >= 2 {
+                    // con host explícito
                     let host = parts[1].to_string();
                     let line = format!("CONSULTAR_EMPRESA {}", self.empresa_id);
                     ctx.address().do_send(SendTcp { host, line });
                 } else {
-                    // Sin host, comportamiento local (imprimir estado)
-                    ctx.address().do_send(ConsultarSaldoEmpresa);
+                    // Sin host → usar host por defecto
+                    let host = "127.0.0.1:4002".to_string();
+                    let line = format!("CONSULTAR_EMPRESA {}", self.empresa_id);
+                    ctx.address().do_send(SendTcp { host, line });
                 }
             }
             "CONSULTAR_TARJETA" => {
-                // Soporta dos formas:
-                // - Local:  CONSULTAR_TARJETA <tarjeta_id>
-                // - Remota: CONSULTAR_TARJETA <host> <tarjeta_id>
                 if parts.len() >= 3 {
-                    // Remota: parts[1]=host, parts[2]=tarjeta_id
+                    // Remota: host explícito
                     let host = parts[1].to_string();
                     match parts[2].parse::<u64>() {
                         Ok(tid) => {
                             let line = format!("CONSULTAR_TARJETA {} {}", self.empresa_id, tid);
                             ctx.address().do_send(SendTcp { host, line });
                         }
-                        Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[2]),
+                        Err(_) => println!(
+                            "[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}",
+                            self.empresa_id, parts[2]
+                        ),
                     }
                 } else if parts.len() >= 2 {
-                    // Local: parts[1]=tarjeta_id
+                    // Sin host → usar host por defecto
                     match parts[1].parse::<u64>() {
-                        Ok(tid) => ctx.address().do_send(ConsultarSaldoTarjeta { tarjeta_id: tid }),
-                        Err(_) => println!("[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}", self.empresa_id, parts[1]),
+                        Ok(tid) => {
+                            let host = "127.0.0.1:4002".to_string();
+                            let line = format!("CONSULTAR_TARJETA {} {}", self.empresa_id, tid);
+                            ctx.address().do_send(SendTcp { host, line });
+                        }
+                        Err(_) => println!(
+                            "[Empresa {}] CONSULTAR_TARJETA: tarjeta_id inválida: {}",
+                            self.empresa_id, parts[1]
+                        ),
                     }
                 } else {
-                    println!("[Empresa {}] CONSULTAR_TARJETA: formato inválido", self.empresa_id);
+                    println!(
+                        "[Empresa {}] CONSULTAR_TARJETA: formato inválido",
+                        self.empresa_id
+                    );
                 }
             }
+
             "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 2 => {
                 if let Ok(n) = parts[1].parse::<u64>() {
                     ctx.address().do_send(CambiarLimiteEmpresa { nuevo_limite: n });
@@ -344,35 +356,17 @@ impl Handler<TcpLine> for Empresa {
                 ctx.address().do_send(SendTcp { host, line: mensaje });
             }
             "CARGAR_VEHICULO" if parts.len() >= 5 => {
-                // Formato esperado: CARGAR_VEHICULO <host> <surtidor_id> <tarjeta_id> <monto>
-                let host = parts[1].to_string();
-                if let Ok(surtidor_id) = parts[2].parse::<u64>() {
-                    if let Ok(tarjeta_id_num) = parts[3].parse::<u64>() {
-                        if let Ok(monto) = parts[4].parse::<u64>() {
-                            // La estación espera: NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
-                            let line = format!("NUEVO_VEHICULO {} {} {}", surtidor_id, tarjeta_id_num, monto);
-                            ctx.address().do_send(SendTcp { host, line });
-                        } else {
-                            println!("[Empresa {}] monto inválido en CARGAR_VEHICULO", self.empresa_id);
-                        }
-                    } else {
-                        println!("[Empresa {}] tarjeta_id inválido en CARGAR_VEHICULO", self.empresa_id);
-                    }
-                } else {
-                    println!("[Empresa {}] surtidor_id inválido en CARGAR_VEHICULO", self.empresa_id);
-                }
-            }
-            "CARGAR" if parts.len() >= 4 => {
-                // CARGAR <estacion_id> <tarjeta_id> <monto>
+                // Formato: CARGAR_VEHICULO <estacion_id> <surtidor_id> <tarjeta_id> <monto>
                 let estacion_id_str = parts[1];
-                let tarjeta_id_str  = parts[2];
-                let monto_str       = parts[3];
+                let surtidor_id_str = parts[2];
+                let tarjeta_id_str = parts[3];
+                let monto_str = parts[4];
 
                 let estacion_id: EstacionId = match estacion_id_str.parse() {
                     Ok(id) => id,
                     Err(_) => {
                         println!(
-                            "[Empresa {}] CARGAR: estacion_id inválido: {}",
+                            "[Empresa {}] CARGAR_VEHICULO: estacion_id inválido: {}",
                             self.empresa_id,
                             estacion_id_str
                         );
@@ -380,11 +374,23 @@ impl Handler<TcpLine> for Empresa {
                     }
                 };
 
-                let tarjeta_id: u64 = match tarjeta_id_str.parse() {
-                    Ok(t) => t,
+                let surtidor_id: u64 = match surtidor_id_str.parse() {
+                    Ok(id) => id,
                     Err(_) => {
                         println!(
-                            "[Empresa {}] CARGAR: tarjeta_id inválido: {}",
+                            "[Empresa {}] CARGAR_VEHICULO: surtidor_id inválido: {}",
+                            self.empresa_id,
+                            surtidor_id_str
+                        );
+                        return None;
+                    }
+                };
+
+                let tarjeta_id: u64 = match tarjeta_id_str.parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        println!(
+                            "[Empresa {}] CARGAR_VEHICULO: tarjeta_id inválido: {}",
                             self.empresa_id,
                             tarjeta_id_str
                         );
@@ -396,7 +402,7 @@ impl Handler<TcpLine> for Empresa {
                     Ok(m) => m,
                     Err(_) => {
                         println!(
-                            "[Empresa {}] CARGAR: monto inválido: {}",
+                            "[Empresa {}] CARGAR_VEHICULO: monto inválido: {}",
                             self.empresa_id,
                             monto_str
                         );
@@ -404,22 +410,24 @@ impl Handler<TcpLine> for Empresa {
                     }
                 };
 
-                // Buscar host de la estación
                 if let Some(host) = self.estaciones.get(&estacion_id) {
-                    let line = format!("NUEVO_VEHICULO_ANY {} {}", tarjeta_id, monto);
+                    let line = format!(
+                        "NUEVO_VEHICULO {} {} {}",
+                        surtidor_id, tarjeta_id, monto
+                    );
+
                     ctx.address().do_send(SendTcp {
                         host: host.clone(),
                         line,
                     });
                 } else {
                     println!(
-                        "[Empresa {}] CARGAR: estación {} no conocida en self.estaciones",
+                        "[Empresa {}] CARGAR_VEHICULO: estación {} no conocida en self.estaciones",
                         self.empresa_id,
                         estacion_id
                     );
                 }
             }
-
             _ => println!("[Empresa {}] Comando desconocido: {}", self.empresa_id, line),
         }
 
@@ -650,7 +658,6 @@ impl Handler<ApplyLimiteTarjeta> for Empresa {
             );
         }
 
-        // 🎯 CORRECTO: iterar solo por los hosts (los valores)
         let line = format!(
             "CAMBIAR_LIMITE_TARJETA {} {}",
             msg.tarjeta_id, msg.nuevo_limite
