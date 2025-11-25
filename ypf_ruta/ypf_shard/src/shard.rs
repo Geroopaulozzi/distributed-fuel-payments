@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use ypf_tcp::TcpLine;
 use serde::{Serialize, Deserialize};
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener,TcpStream},
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader}
 };
 use std::{fs, path::Path};
+use std::time::{Duration, Instant};
 
 // ===============================
 //           Tipos
@@ -14,7 +15,13 @@ use std::{fs, path::Path};
 
 pub type TarjetaId = u64;
 pub type EmpresaId = u64;
+pub type ShardId = u64;
 
+#[derive(Debug, Clone)]
+pub struct PeerInfo {
+    pub id: ShardId,
+    pub addr: String,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum Role {
     Master,
@@ -29,6 +36,7 @@ pub enum Role {
 struct ShardState {
     role: Role,
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
+
 }
 
 impl ShardState {
@@ -66,20 +74,59 @@ pub struct RespuestaQuery {
     pub empresa_total: u64,
 }
 
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct Election {
+    pub from_id: ShardId,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ElectionOk {
+    pub from_id: ShardId,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct CoordinatorMsg {
+    pub leader_id: ShardId,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct HeartbeatMsg {
+    pub leader_id: ShardId,
+}
+
+
 // ===============================
 //             SHARD
 // ===============================
 
 pub struct Shard {
+    pub id: ShardId,
     pub role: Role,
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
+    peers: Vec<PeerInfo>,
+    leader_id: Option<ShardId>,
+    en_eleccion: bool,
+    recibio_ok: bool,
+    last_heartbeat: Option<Instant>,
+    listen_addr: String,
 }
 
 impl Shard {
-    pub fn new(role: Role) -> Self {
+    pub fn new(id: ShardId, initial_role: Role, listen_addr: String, peers: Vec<PeerInfo>) -> Self {
         let mut shard = Self {
-            role,
+            id,
+            role: initial_role,
             gastos: HashMap::new(),
+            peers,
+            leader_id: None,
+            en_eleccion: false,
+            recibio_ok: false,
+            last_heartbeat: None,
+            listen_addr,
         };
 
         shard.load_from_disk();
@@ -130,6 +177,37 @@ impl Shard {
         }
     }
 
+    fn chequear_timeout_lider(&mut self, ctx: &mut Context<Self>) {
+        // Solo me interesa si conozco un líder y NO soy yo
+        if let Some(leader_id) = self.leader_id {
+            if leader_id != self.id {
+                let timeout = Duration::from_secs(6);
+
+                match self.last_heartbeat {
+                    Some(ts) if ts.elapsed() > timeout => {
+                        println!(
+                            "[Shard {}] Timeout de heartbeat del líder {} → inicio nueva elección",
+                            self.id, leader_id
+                        );
+                        self.leader_id = None;
+                        self.iniciar_eleccion(ctx);
+                    }
+                    None => {
+                        println!(
+                            "[Shard {}] Nunca recibí heartbeat del líder {} → inicio elección",
+                            self.id, leader_id
+                        );
+                        self.leader_id = None;
+                        self.iniciar_eleccion(ctx);
+                    }
+                    _ => {
+                    }
+                }
+            }
+        }
+    }
+
+
     fn apply_update(&mut self, empresa_id: &EmpresaId, tarjeta_id: &TarjetaId, monto: u64) -> (u64, u64) {
         let empresa = self.gastos.entry(*empresa_id).or_insert_with(HashMap::new);
         let tarjeta_total_ref = empresa.entry(*tarjeta_id).or_insert(0);
@@ -140,6 +218,123 @@ impl Shard {
         let tarjeta_total = *empresa.get(tarjeta_id).unwrap_or(&0);
 
         (empresa_total, tarjeta_total)
+    }
+
+    fn enviar_linea_a_addr(addr: String, linea: String) {
+        tokio::spawn(async move {
+            match TcpStream::connect(&addr).await {
+                Ok(mut stream) => {
+                    if let Err(e) = stream.write_all(linea.as_bytes()).await {
+                        eprintln!("[Shard cluster] Error enviando a {}: {}", addr, e);
+                    }
+                    let _ = stream.shutdown().await;
+                }
+                Err(e) => {
+                    eprintln!("[Shard cluster] No se pudo conectar a {}: {}", addr, e);
+                }
+            }
+        });
+    }
+
+    fn enviar_heartbeat_a_peers(&self) {
+        let my_id = self.id;
+        for peer in &self.peers {
+            let linea = format!("HEARTBEAT {}\n", my_id);
+            println!(
+                "[Shard {}] Enviando HEARTBEAT a shard {} ({})",
+                self.id, peer.id, peer.addr
+            );
+            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+        }
+    }
+
+    fn enviar_election_ok(&self, to_id: ShardId) {
+        if let Some(peer) = self.peers.iter().find(|p| p.id == to_id) {
+            let linea = format!("ELECTION_OK {}\n", self.id);
+            println!(
+                "[Shard {}] Enviando ELECTION_OK a shard {} ({})",
+                self.id, to_id, peer.addr
+            );
+            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+        } else {
+            println!(
+                "[Shard {}] No conozco peer {} para ELECTION_OK",
+                self.id, to_id
+            );
+        }
+    }
+
+    fn anunciar_coordinator(&self) {
+        let my_id = self.id;
+        for peer in &self.peers {
+            let linea = format!("COORDINATOR {}\n", my_id);
+            println!(
+                "[Shard {}] Anunciando COORDINATOR a shard {} ({})",
+                self.id, peer.id, peer.addr
+            );
+            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+        }
+    }
+
+    fn enviar_election_a_peers_mayores(&self) {
+        let my_id = self.id;
+        let peers_mayores: Vec<_> = self.peers.iter().filter(|p| p.id > my_id).cloned().collect();
+
+        for peer in peers_mayores {
+            let linea = format!("ELECTION {}\n", my_id);
+            println!(
+                "[Shard {}] Enviando ELECTION a shard {} ({})",
+                self.id, peer.id, peer.addr
+            );
+            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+        }
+    }
+
+    fn convertirse_en_lider(&mut self, _ctx: &mut Context<Self>) {
+        println!("[Shard {}] Me proclamo LÍDER (Master)", self.id);
+
+        self.role = Role::Master;
+        self.leader_id = Some(self.id);
+        self.en_eleccion = false;
+        self.recibio_ok = false;
+        self.anunciar_coordinator();
+    }
+
+    pub fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
+        if self.en_eleccion {
+            println!("[Shard {}] Ya está en elección, la ignoro", self.id);
+            return;
+        }
+
+        println!("[Shard {}] Iniciando elección Bully...", self.id);
+
+        self.en_eleccion = true;
+        self.recibio_ok = false;
+
+        let my_id = self.id;
+        let tiene_mayores = self.peers.iter().any(|p| p.id > my_id);
+
+        if !tiene_mayores {
+            self.convertirse_en_lider(ctx);
+            return;
+        }
+
+        self.enviar_election_a_peers_mayores();
+
+        ctx.run_later(Duration::from_secs(3), |act, ctx| {
+            if act.en_eleccion && !act.recibio_ok {
+                println!(
+                    "[Shard {}] No recibió ELECTION_OK: se proclama líder",
+                    act.id
+                );
+                act.convertirse_en_lider(ctx);
+            } else if act.en_eleccion {
+                println!(
+                    "[Shard {}] Recibió al menos un ELECTION_OK, espera COORDINATOR",
+                    act.id
+                );
+            }
+        });
     }
 }
 
@@ -154,12 +349,22 @@ impl Actor for Shard {
         println!("[Shard] Iniciado con rol: {:?}", self.role);
 
         // Autosave cada 5 segundos
-        ctx.run_interval(std::time::Duration::from_secs(5), |act, _ctx| {
+        ctx.run_interval(Duration::from_secs(5), |act, _ctx| {
             act.save_to_disk();
         });
 
+        ctx.run_interval(Duration::from_secs(2), |act, _ctx| {
+            if act.leader_id == Some(act.id) {
+                act.enviar_heartbeat_a_peers();
+            }
+        });
+
+        ctx.run_interval(Duration::from_secs(2), |act, ctx| {
+            act.chequear_timeout_lider(ctx);
+        });
+
         // Listener TCP
-        let listen_addr = "127.0.0.1:4000".to_string();
+        let listen_addr = self.listen_addr.clone();
         let addr = ctx.address();
 
         tokio::spawn(async move {
@@ -288,11 +493,54 @@ impl Actor for Shard {
                                         }
                                     }
 
+                                    "ELECTION" if parts.len() >= 2 => {
+                                        if let Ok(from_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(Election { from_id });
+                                            // opcional: respuesta simple para debug
+                                            let _ = write_half.write_all(b"OK ELECTION\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(format!("ERR invalid_from_id {}\n", parts[1]).as_bytes())
+                                                .await;
+                                        }
+                                    }
+
+                                    "ELECTION_OK" if parts.len() >= 2 => {
+                                        if let Ok(from_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(ElectionOk { from_id });
+                                            let _ = write_half.write_all(b"OK ELECTION_OK\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(format!("ERR invalid_from_id {}\n", parts[1]).as_bytes())
+                                                .await;
+                                        }
+                                    }
+
+                                    "COORDINATOR" if parts.len() >= 2 => {
+                                        if let Ok(leader_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(CoordinatorMsg { leader_id });
+                                            let _ = write_half.write_all(b"OK COORDINATOR\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(format!("ERR invalid_leader_id {}\n", parts[1]).as_bytes())
+                                                .await;
+                                        }
+                                    }
+
+                                    "HEARTBEAT" if parts.len() >= 2 => {
+                                        if let Ok(leader_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(HeartbeatMsg { leader_id });
+                                            let _ = write_half.write_all(b"OK HEARTBEAT\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(format!("ERR invalid_leader_id {}\n", parts[1]).as_bytes())
+                                                .await;
+                                        }
+                                    }
                                     other => {
                                         let _ = write_half.write_all(format!("ERR unknown {}\n", other).as_bytes()).await;
                                     }
                                 }
-
                                 let _ = write_half.flush().await;
                             }
                             Err(e) => {
@@ -304,6 +552,7 @@ impl Actor for Shard {
                 });
             }
         });
+        self.iniciar_eleccion(ctx);
     }
 }
 
@@ -364,5 +613,99 @@ impl Handler<TcpLine> for Shard {
         }
 
         None
+    }
+}
+impl Handler<Election> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: Election, ctx: &mut Context<Self>) {
+        println!(
+            "[Shard {}] Recibí ELECTION desde shard {}",
+            self.id, msg.from_id
+        );
+
+        if msg.from_id == self.id {
+            println!("[Shard {}] Ignoro ELECTION de mí mismo", self.id);
+            return;
+        }
+
+        if msg.from_id < self.id {
+            // El que me pidió tiene ID menor → yo tengo prioridad
+            // 1) Le respondo ELECTION_OK
+            self.enviar_election_ok(msg.from_id);
+
+            // 2) Si no estoy en elección, inicio la mía
+            if !self.en_eleccion {
+                println!(
+                    "[Shard {}] Inicia su propia elección porque es de mayor prioridad",
+                    self.id
+                );
+                self.iniciar_eleccion(ctx);
+            }
+        } else {
+            // msg.from_id > self.id: normalmente no pasa, porque solo mandamos a IDs mayores.
+            println!(
+                "[Shard {}] ELECTION desde shard {} (ID mayor), lo ignoro",
+                self.id, msg.from_id
+            );
+        }
+    }
+}
+
+impl Handler<ElectionOk> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: ElectionOk, _ctx: &mut Context<Self>) {
+        println!(
+            "[Shard {}] Recibí ELECTION_OK desde shard {}",
+            self.id, msg.from_id
+        );
+        // Con que llegue uno, ya sabemos que hay alguien "más fuerte" vivo
+        self.recibio_ok = true;
+    }
+}
+
+impl Handler<CoordinatorMsg> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: CoordinatorMsg, _ctx: &mut Context<Self>) {
+        println!(
+            "[Shard {}] Recibí COORDINATOR: líder = {}",
+            self.id, msg.leader_id
+        );
+
+        self.leader_id = Some(msg.leader_id);
+        self.en_eleccion = false;
+        self.recibio_ok = false;
+
+        if self.id == msg.leader_id {
+            println!("[Shard {}] Confirmado como LÍDER (Master)", self.id);
+            self.role = Role::Master;
+            self.last_heartbeat = None; // yo soy el líder, no espero heartbeats
+        } else {
+            println!("[Shard {}] Me convierto en Replica", self.id);
+            self.role = Role::Replica;
+            self.last_heartbeat = Some(Instant::now()); // empezamos a contar
+        }
+    }
+}
+
+impl Handler<HeartbeatMsg> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: HeartbeatMsg, _ctx: &mut Context<Self>) {
+        println!(
+            "[Shard {}] Recibí HEARTBEAT del líder {}",
+            self.id, msg.leader_id
+        );
+        self.leader_id = Some(msg.leader_id);
+        if self.id != msg.leader_id {
+            self.role = Role::Replica;
+            self.last_heartbeat = Some(Instant::now());
+        } else {
+            self.last_heartbeat = None;
+        }
+        self.en_eleccion = false;
+        self.recibio_ok = false;
     }
 }
