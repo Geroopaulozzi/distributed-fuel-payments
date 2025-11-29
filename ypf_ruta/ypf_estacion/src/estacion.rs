@@ -2,7 +2,8 @@ use actix::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::{fs, path::Path};
-use ypf_tcp::{spawn_listener, tcp_send, TcpLine};
+use ypf_tcp::{spawn_listener, TcpLine, TcpClient};
+use std::io;
 
 use crate::surtidor::{
     AutoEnCola as SurtAutoEnCola, CargaCompleta as SurtCargaCompleta,
@@ -37,6 +38,7 @@ struct EstacionState {
 
     pending_limits: HashMap<String, u64>,
     pending_limits_tarjetas: HashMap<TarjetaId, u64>,
+
 }
 
 impl EstacionState {
@@ -108,6 +110,8 @@ pub struct Estacion {
 
     pub shard_hosts: Vec<String>,
     pub next_shard_idx: usize,
+
+    pub tcp_client: Option<TcpClient>,
 }
 
 impl Estacion {
@@ -131,6 +135,7 @@ impl Estacion {
                 "127.0.0.1:4002".to_string(),
             ],
             next_shard_idx: 0,
+            tcp_client: None,
         }
     }
 
@@ -252,28 +257,28 @@ impl Estacion {
         true
     }
 
-    fn hosts_para_envio(&mut self) -> Vec<String> {
-        if self.shard_hosts.is_empty() {
-            return Vec::new();
-        }
+    // fn hosts_para_envio(&mut self) -> Vec<String> {
+    //     if self.shard_hosts.is_empty() {
+    //         return Vec::new();
+    //     }
+    //
+    //     let n = self.shard_hosts.len();
+    //     let start = self.next_shard_idx % n;
+    //     self.next_shard_idx = (self.next_shard_idx + 1) % n;
+    //
+    //     (0..n)
+    //         .map(|i| {
+    //             let idx = (start + i) % n;
+    //             self.shard_hosts[idx].clone()
+    //         })
+    //         .collect()
+    // }
 
-        let n = self.shard_hosts.len();
-        let start = self.next_shard_idx % n;
-        self.next_shard_idx = (self.next_shard_idx + 1) % n;
-
-        (0..n)
-            .map(|i| {
-                let idx = (start + i) % n;
-                self.shard_hosts[idx].clone()
-            })
-            .collect()
-    }
-
- fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
+    fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
         if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id) {
             match empresa_str.parse::<u64>() {
                 Ok(emp_id) => {
-                    // Actualizamos saldos locales
+                    // 1) Actualizamos saldos locales (como antes)
                     *self
                         .saldos_tarjetas
                         .entry(venta.tarjeta_id)
@@ -283,28 +288,27 @@ impl Estacion {
                         .entry(empresa_str.clone())
                         .or_default() += venta.monto;
 
-                    let hosts = self.hosts_para_envio();
+                    // 2) Construimos la línea de UPDATE
                     let line =
                         format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
 
-                    // Clonamos la venta por si tenemos que mandarla al buffer_offline
+                    // 3) Copias para mover al futuro
+                    let hosts_bootstrap = self.shard_hosts.clone();
                     let venta_para_buffer = venta.clone();
+                    let cliente_actual = self.tcp_client.take();
 
+                    // 4) Disparamos tarea async que usa conexión persistente
                     ctx.spawn(
-                        enviar_update_con_failover(hosts, line)
+                        enviar_update_con_cliente(cliente_actual, hosts_bootstrap, line)
                             .into_actor(self)
-                            .map(move |ok, act, _ctx| {
-                                if !ok {
-                                    // No se pudo enviar a ningún shard → OFFLINE + buffer
-                                    eprintln!(
-                                        "[Estación {}] No hay shards disponibles, pasando a OFFLINE y guardando venta.",
-                                        act.id
-                                    );
-                                    act.conexion = Conexion::Offline;
-                                    act.buffer_offline.push(venta_para_buffer.clone());
-                                } else {
-                                    // Si querés, podrías marcarla explícitamente Online
+                            .map(move |(nuevo_cliente, ok), act, _ctx| {
+                                // Guardamos de vuelta el cliente (si quedó alguno sano)
+                                act.tcp_client = nuevo_cliente;
+
+                                if ok {
                                     act.conexion = Conexion::Online;
+                                } else {
+                                    act.marcar_offline_y_buffer(venta_para_buffer.clone());
                                 }
                             }),
                     );
@@ -314,7 +318,7 @@ impl Estacion {
                         "[Estación {}] empresa_id inválido para tarjeta {}: {}",
                         self.id, venta.tarjeta_id, empresa_str
                     );
-                    self.buffer_offline.push(venta.clone());
+                    self.marcar_offline_y_buffer(venta.clone());
                     *self
                         .saldos_tarjetas
                         .entry(venta.tarjeta_id)
@@ -326,12 +330,21 @@ impl Estacion {
                 "[Estación {}] tarjeta {} no registrada, almacenando en buffer_offline",
                 self.id, venta.tarjeta_id
             );
-            self.buffer_offline.push(venta.clone());
+            self.marcar_offline_y_buffer(venta.clone());
             *self
                 .saldos_tarjetas
                 .entry(venta.tarjeta_id)
                 .or_default() += venta.monto;
         }
+    }
+
+    fn marcar_offline_y_buffer(&mut self, venta: Venta) {
+        eprintln!(
+            "[Estación {}] Sin conexión a shard, pasando a OFFLINE y buferizando venta.",
+            self.id
+        );
+        self.conexion = Conexion::Offline;
+        self.buffer_offline.push(venta);
     }
 }
 
@@ -758,52 +771,112 @@ impl Handler<SubirVentasPendientes> for Estacion {
     }
 }
 
-pub async fn enviar_update_con_failover(hosts: Vec<String>, line: String) -> bool {
+async fn crear_o_reusar_cliente(
+    cliente: Option<TcpClient>,
+    hosts: &[String],
+) -> io::Result<TcpClient> {
+    if let Some(c) = cliente {
+        return Ok(c);
+    }
+
     for host in hosts {
-        match tcp_send(&host, &line).await {
-            Ok(resp) => {
-                if resp.starts_with("OK ") {
-                    println!("[Estación] Venta aceptada por shard {host}: {resp}");
-                    return true;
-                } else if resp.starts_with("NOT_LEADER ") {
-                    let partes: Vec<&str> = resp.split_whitespace().collect();
-                    if partes.len() >= 2 {
-                        let leader_addr = partes[1].to_string();
-                        println!(
-                            "[Estación] {host} no es líder, redirigiendo a {leader_addr}",
-                        );
-                        match tcp_send(&leader_addr, &line).await {
-                            Ok(resp2) => {
-                                if resp2.starts_with("OK ") {
-                                    println!(
-                                        "[Estación] Venta aceptada por líder {leader_addr}: {resp2}",
-                                    );
-                                    return true;
-                                } else {
-                                    eprintln!(
-                                        "[Estación] Respuesta inesperada de líder {leader_addr}: {resp2}",
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "[Estación] Error conectando a líder {leader_addr}: {e}",
-                                );
-                            }
-                        }
-                    } else {
-                        eprintln!("[Estación] NOT_LEADER mal formado desde {host}: {resp}");
-                    }
-                } else {
-                    eprintln!("[Estación] Respuesta inesperada de {host}: {resp}");
-                }
+        match TcpClient::connect(host).await {
+            Ok(c) => {
+                println!("[Estación] Conectada a shard {}", host);
+                return Ok(c);
             }
             Err(e) => {
-                eprintln!("[Estación] Error conectando a {host}: {e}");
+                eprintln!("[Estación] Error conectando a {}: {e}", host);
             }
         }
     }
 
-    eprintln!("[Estación] No se pudo enviar la venta a ningún shard.");
-    false
+    Err(io::Error::new(
+        io::ErrorKind::Other,
+        "No se pudo conectar a ningún shard",
+    ))
 }
+async fn enviar_update_persistente(
+    mut cliente: TcpClient,
+    line: String,
+) -> (Option<TcpClient>, bool) {
+    let resp = cliente.send_line(&line).await;
+
+    match resp {
+        Ok(r) if r.starts_with("OK ") => {
+            println!("[Estación] Venta aceptada por shard: {r}");
+            (Some(cliente), true)
+        }
+        Ok(r) if r.starts_with("NOT_LEADER ") => {
+            let partes: Vec<&str> = r.split_whitespace().collect();
+            if partes.len() < 2 {
+                eprintln!("[Estación] NOT_LEADER mal formado: {r}");
+                return (Some(cliente), false);
+            }
+            let leader_addr = partes[1].to_string();
+            println!(
+                "[Estación] Redirigiendo a nuevo líder {}",
+                leader_addr
+            );
+
+            match TcpClient::connect(&leader_addr).await {
+                Ok(mut nuevo_cliente) => {
+                    let resp2 = nuevo_cliente.send_line(&line).await;
+                    match resp2 {
+                        Ok(r2) if r2.starts_with("OK ") => {
+                            println!(
+                                "[Estación] Venta aceptada por líder {}: {r2}",
+                                leader_addr
+                            );
+                            (Some(nuevo_cliente), true)
+                        }
+                        Ok(r2) => {
+                            eprintln!(
+                                "[Estación] Respuesta inesperada de líder {}: {r2}",
+                                leader_addr
+                            );
+                            (Some(nuevo_cliente), false)
+                        }
+                        Err(e2) => {
+                            eprintln!(
+                                "[Estación] Error enviando a líder {}: {e2}",
+                                leader_addr
+                            );
+                            (None, false)
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[Estación] Error conectando a nuevo líder {}: {e}",
+                        leader_addr
+                    );
+                    (None, false)
+                }
+            }
+        }
+        Ok(r) => {
+            eprintln!("[Estación] Respuesta inesperada del shard: {r}");
+            (Some(cliente), false)
+        }
+        Err(e) => {
+            eprintln!("[Estación] Error IO hablando con shard: {e}");
+            (None, false)
+        }
+    }
+}
+async fn enviar_update_con_cliente(
+    cliente: Option<TcpClient>,
+    hosts: Vec<String>,
+    line: String,
+) -> (Option<TcpClient>, bool) {
+    match crear_o_reusar_cliente(cliente, &hosts).await {
+        Ok(cli) => enviar_update_persistente(cli, line).await,
+        Err(e) => {
+            eprintln!("[Estación] No se pudo obtener cliente TCP: {e}");
+            (None, false)
+        }
+    }
+}
+
+

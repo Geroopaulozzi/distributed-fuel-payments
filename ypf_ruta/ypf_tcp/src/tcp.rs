@@ -102,7 +102,7 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
 /* ============================================================
    Cliente TCP con conexión persistente 
    ============================================================ */
-
+#[derive(Debug)]
 pub struct TcpClient {
     addr: String,
     reader: BufReader<OwnedReadHalf>,

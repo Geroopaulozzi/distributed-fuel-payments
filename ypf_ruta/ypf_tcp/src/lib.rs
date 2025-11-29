@@ -1,3 +1,3 @@
 pub mod tcp;
 
-pub use tcp::{spawn_listener, LineHandler, TcpLine};
+pub use tcp::{spawn_listener,LineHandler, TcpLine, TcpClient};
