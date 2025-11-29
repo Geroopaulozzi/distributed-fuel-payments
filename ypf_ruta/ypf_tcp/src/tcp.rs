@@ -3,15 +3,15 @@ use std::io;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 #[derive(Message, Clone)]
 #[rtype(result = "Option<String>")]
 pub struct TcpLine(pub String);
 
-/// Actor-safe handler de líneas TCP
 pub type LineHandler = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Spawn listener TCP que reenvía líneas a un actor Actix mediante `Recipient<TcpLine>`
+/// Spawn listener TCP que reenvía líneas a un actor Actix 
 pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
     let dest_arc = Arc::new(dest);
 
@@ -99,30 +99,48 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
     });
 }
 
-/// Enviar mensaje TCP
-pub async fn tcp_send(addr: &str, msg: &str) -> io::Result<String> {
-    let mut retries = 3;
-    loop {
-        match TcpStream::connect(addr).await {
-            Ok(mut stream) => {
-                stream.write_all(msg.as_bytes()).await?;
-                stream.write_all(b"\n").await?;
-                stream.flush().await?;
+/* ============================================================
+   Cliente TCP con conexión persistente 
+   ============================================================ */
 
-                let mut reader = BufReader::new(stream);
-                let mut resp = String::new();
-                reader.read_line(&mut resp).await?;
-                return Ok(resp.trim_end().to_string());
-            }
-            Err(e) => {
-                retries -= 1;
-                if retries == 0 {
-                    return Err(e);
-                } else {
-                    println!("[TCP] Retry connecting to {addr}...");
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-            }
+pub struct TcpClient {
+    addr: String,
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+impl TcpClient {
+    /// Conecta una sola vez y deja la conexión abierta
+    pub async fn connect(addr: &str) -> io::Result<Self> {
+        let stream = TcpStream::connect(addr).await?;
+        let (read_half, write_half) = stream.into_split();
+
+        Ok(Self {
+            addr: addr.to_string(),
+            reader: BufReader::new(read_half),
+            writer: write_half,
+        })
+    }
+
+    /// Envía una línea y espera una respuesta (request/response)
+    pub async fn send_line(&mut self, msg: &str) -> io::Result<String> {
+        // Escribimos el mensaje
+        self.writer.write_all(msg.as_bytes()).await?;
+        self.writer.write_all(b"\n").await?;
+        self.writer.flush().await?;
+
+        // Leemos la respuesta
+        let mut resp = String::new();
+        let n = self.reader.read_line(&mut resp).await?;
+
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("Conexión cerrada por el servidor {}", self.addr),
+            ));
         }
+
+        Ok(resp.trim_end_matches(&['\r', '\n'][..]).to_string())
     }
 }
+
