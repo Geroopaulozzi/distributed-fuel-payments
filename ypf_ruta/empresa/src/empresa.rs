@@ -67,6 +67,9 @@ pub struct OrdenarCargaCombustible {
     pub estacion_id: String,
     pub monto: u64,
 }
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct EstacionesOnline;
 
 // ================== Actor Empresa ==================
 #[derive(Debug)]
@@ -293,7 +296,7 @@ impl Handler<TcpLine> for Empresa {
                     ctx.address().do_send(SendTcp { host, line });
                 } else {
                     // Sin host → usar host por defecto
-                    let host = "127.0.0.1:4002".to_string();
+                    let host = "127.0.0.1:4003".to_string();
                     let line = format!("CONSULTAR_EMPRESA {}", self.empresa_id);
                     ctx.address().do_send(SendTcp { host, line });
                 }
@@ -316,7 +319,7 @@ impl Handler<TcpLine> for Empresa {
                     // Sin host → usar host por defecto
                     match parts[1].parse::<u64>() {
                         Ok(tid) => {
-                            let host = "127.0.0.1:4002".to_string();
+                            let host = "127.0.0.1:4003".to_string();
                             let line = format!("CONSULTAR_TARJETA {} {}", self.empresa_id, tid);
                             ctx.address().do_send(SendTcp { host, line });
                         }
@@ -430,6 +433,9 @@ impl Handler<TcpLine> for Empresa {
                         self.empresa_id, estacion_id
                     );
                 }
+            }
+            "ONLINE" => {
+                ctx.address().do_send(EstacionesOnline);
             }
             _ => println!(
                 "[Empresa {}] Comando desconocido: {}",
@@ -718,5 +724,32 @@ impl Handler<SendTcp> for Empresa {
                 Err(e) => println!("[Empresa] TCP send error: {e}"),
             }
         });
+    }
+}
+impl Handler<EstacionesOnline> for Empresa {
+    type Result = ();
+
+    fn handle(&mut self, _msg: EstacionesOnline, ctx: &mut Context<Self>) {
+        if self.estaciones.is_empty() {
+            println!("[Empresa {}] No hay estaciones registradas.", self.empresa_id);
+            return;
+        }
+
+        println!(
+            "[Empresa {}] Enviando ONLINE a todas las estaciones ({})",
+            self.empresa_id,
+            self.estaciones.len()
+        );
+
+        for (est_id, host) in self.estaciones.iter() {
+            println!(
+                "[Empresa {}] → ONLINE a estación {} ({})",
+                self.empresa_id, est_id, host
+            );
+            ctx.address().do_send(SendTcp {
+                host: host.clone(),
+                line: "ONLINE".to_string(),
+            });
+        }
     }
 }

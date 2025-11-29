@@ -126,9 +126,9 @@ impl Estacion {
             buffer_offline: Vec::new(),
             surtidores: HashMap::new(),
             shard_hosts: vec![
+                "127.0.0.1:4003".to_string(),
                 "127.0.0.1:4001".to_string(),
                 "127.0.0.1:4002".to_string(),
-                "127.0.0.1:4003".to_string(),
             ],
             next_shard_idx: 0,
         }
@@ -226,10 +226,14 @@ impl Estacion {
     fn autorizar_local(&self, tarjeta_id: &TarjetaId, monto: u64) -> bool {
         let limite_tarj = self.limites_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
         let saldo_tarj = self.saldos_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
-
+        println!(
+            "[Estación {}] Verificando límite tarjeta {}: saldo={} + monto={} <= limite={}",
+            self.id, tarjeta_id, saldo_tarj, monto, limite_tarj
+        );
         if saldo_tarj + monto > limite_tarj {
             return false;
         }
+        
 
         if let Some(emp_id) = self.tarjeta_empresa.get(tarjeta_id) {
             let limite_emp = self
@@ -239,6 +243,7 @@ impl Estacion {
                 .unwrap_or(self.limite_empresa_default);
 
             let saldo_emp = self.saldos_empresa.get(emp_id).copied().unwrap_or(0);
+
             if saldo_emp + monto > limite_emp {
                 return false;
             }
@@ -264,17 +269,45 @@ impl Estacion {
             .collect()
     }
 
-    fn enviar_venta_al_shard(&mut self, venta: &Venta) {
+ fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
         if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id) {
             match empresa_str.parse::<u64>() {
                 Ok(emp_id) => {
-                    *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
-                    *self.saldos_empresa.entry(empresa_str.clone()).or_default() += venta.monto;
+                    // Actualizamos saldos locales
+                    *self
+                        .saldos_tarjetas
+                        .entry(venta.tarjeta_id)
+                        .or_default() += venta.monto;
+                    *self
+                        .saldos_empresa
+                        .entry(empresa_str.clone())
+                        .or_default() += venta.monto;
+
                     let hosts = self.hosts_para_envio();
-                    let line = format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
-                    actix_rt::spawn(async move {
-                        enviar_update_con_failover(hosts, line).await;
-                    });
+                    let line =
+                        format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
+
+                    // Clonamos la venta por si tenemos que mandarla al buffer_offline
+                    let venta_para_buffer = venta.clone();
+
+                    ctx.spawn(
+                        enviar_update_con_failover(hosts, line)
+                            .into_actor(self)
+                            .map(move |ok, act, _ctx| {
+                                if !ok {
+                                    // No se pudo enviar a ningún shard → OFFLINE + buffer
+                                    eprintln!(
+                                        "[Estación {}] No hay shards disponibles, pasando a OFFLINE y guardando venta.",
+                                        act.id
+                                    );
+                                    act.conexion = Conexion::Offline;
+                                    act.buffer_offline.push(venta_para_buffer.clone());
+                                } else {
+                                    // Si querés, podrías marcarla explícitamente Online
+                                    act.conexion = Conexion::Online;
+                                }
+                            }),
+                    );
                 }
                 Err(_) => {
                     eprintln!(
@@ -282,7 +315,10 @@ impl Estacion {
                         self.id, venta.tarjeta_id, empresa_str
                     );
                     self.buffer_offline.push(venta.clone());
-                    *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
+                    *self
+                        .saldos_tarjetas
+                        .entry(venta.tarjeta_id)
+                        .or_default() += venta.monto;
                 }
             }
         } else {
@@ -291,10 +327,14 @@ impl Estacion {
                 self.id, venta.tarjeta_id
             );
             self.buffer_offline.push(venta.clone());
-            *self.saldos_tarjetas.entry(venta.tarjeta_id).or_default() += venta.monto;
+            *self
+                .saldos_tarjetas
+                .entry(venta.tarjeta_id)
+                .or_default() += venta.monto;
         }
     }
 }
+
 
 //==================== Actor impl =====================
 
@@ -491,11 +531,24 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => return None,
                 };
-                ctx.address().do_send(NuevoVehiculo {
+                if (&self).autorizar_local(&tarjeta_id, monto) {
+                    println!(
+                        "[Estación {}] NUEVO_VEHICULO autorizado: surtidor {} tarjeta {} monto {}",
+                        self.id, surtidor_id, tarjeta_id, monto
+                    );
+                    ctx.address().do_send(NuevoVehiculo {
                     surtidor_id,
                     tarjeta_id,
                     monto,
                 });
+                } else {
+                    println!(
+                        "[Estación {}] NUEVO_VEHICULO NO autorizado: surtidor {} tarjeta {} monto {}",
+                        self.id, surtidor_id, tarjeta_id, monto
+                    );
+
+                }
+
             }
 
             // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
@@ -550,56 +603,7 @@ impl Handler<TcpLine> for Estacion {
                     self.id, self.limites_tarjetas, self.limites_empresas
                 );
             }
-            "NUEVO_VEHICULO_ANY" => {
-                // Formato: NUEVO_VEHICULO_ANY <tarjeta_id> <monto>
-                if parts.len() < 3 {
-                    eprintln!(
-                        "[Estación {}] NUEVO_VEHICULO_ANY: formato inválido '{}'",
-                        self.id, line
-                    );
-                    return None;
-                }
 
-                let tarjeta_id: TarjetaId = match parts[1].parse() {
-                    Ok(t) => t,
-                    Err(_) => {
-                        eprintln!(
-                            "[Estación {}] NUEVO_VEHICULO_ANY: tarjeta_id inválido: {}",
-                            self.id, parts[1]
-                        );
-                        return None;
-                    }
-                };
-
-                let monto: u64 = match parts[2].parse() {
-                    Ok(m) => m,
-                    Err(_) => {
-                        eprintln!(
-                            "[Estación {}] NUEVO_VEHICULO_ANY: monto inválido: {}",
-                            self.id, parts[2]
-                        );
-                        return None;
-                    }
-                };
-
-                if let Some((&surtidor_id, _addr)) = self.surtidores.iter().next() {
-                    println!(
-                        "[Estación {}] NUEVO_VEHICULO_ANY → usando surtidor {}",
-                        self.id, surtidor_id
-                    );
-
-                    ctx.address().do_send(NuevoVehiculo {
-                        surtidor_id,
-                        tarjeta_id,
-                        monto,
-                    });
-                } else {
-                    eprintln!(
-                        "[Estación {}] NUEVO_VEHICULO_ANY: no hay surtidores configurados",
-                        self.id
-                    );
-                }
-            }
             _ => {
                 println!("[Estación {}] comando TCP desconocido: '{}'", self.id, line);
             }
@@ -616,6 +620,7 @@ impl Handler<NuevoVehiculo> for Estacion {
 
     fn handle(&mut self, msg: NuevoVehiculo, _ctx: &mut Context<Self>) {
         if let Some(surt) = self.surtidores.get(&msg.surtidor_id) {
+
             surt.do_send(SurtNuevoVehiculo {
                 surtidor_id: msg.surtidor_id,
                 tarjeta_id: msg.tarjeta_id,
@@ -662,7 +667,7 @@ impl Handler<SurtCargaCompleta> for Estacion {
                 );
 
                 // Llamamos a la función privada para enviar la venta al shard
-                self.enviar_venta_al_shard(&msg.venta);
+                self.enviar_venta_al_shard(&msg.venta, _ctx);
             }
             Conexion::Offline => {
                 self.buffer_offline.push(msg.venta.clone());
@@ -748,30 +753,32 @@ impl Handler<SubirVentasPendientes> for Estacion {
         let ventas_a_enviar = std::mem::take(&mut self.buffer_offline);
 
         for venta in ventas_a_enviar {
-            self.enviar_venta_al_shard(&venta);
+            self.enviar_venta_al_shard(&venta, _ctx);
         }
     }
 }
 
-async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
+pub async fn enviar_update_con_failover(hosts: Vec<String>, line: String) -> bool {
     for host in hosts {
         match tcp_send(&host, &line).await {
             Ok(resp) => {
                 if resp.starts_with("OK ") {
                     println!("[Estación] Venta aceptada por shard {host}: {resp}");
-                    return;
+                    return true;
                 } else if resp.starts_with("NOT_LEADER ") {
                     let partes: Vec<&str> = resp.split_whitespace().collect();
                     if partes.len() >= 2 {
                         let leader_addr = partes[1].to_string();
-                        println!("[Estación] {host} no es líder, redirigiendo a {leader_addr}",);
+                        println!(
+                            "[Estación] {host} no es líder, redirigiendo a {leader_addr}",
+                        );
                         match tcp_send(&leader_addr, &line).await {
                             Ok(resp2) => {
                                 if resp2.starts_with("OK ") {
                                     println!(
                                         "[Estación] Venta aceptada por líder {leader_addr}: {resp2}",
                                     );
-                                    return;
+                                    return true;
                                 } else {
                                     eprintln!(
                                         "[Estación] Respuesta inesperada de líder {leader_addr}: {resp2}",
@@ -779,7 +786,9 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
                                 }
                             }
                             Err(e) => {
-                                eprintln!("[Estación] Error conectando a líder {leader_addr}: {e}",);
+                                eprintln!(
+                                    "[Estación] Error conectando a líder {leader_addr}: {e}",
+                                );
                             }
                         }
                     } else {
@@ -794,5 +803,7 @@ async fn enviar_update_con_failover(hosts: Vec<String>, line: String) {
             }
         }
     }
+
     eprintln!("[Estación] No se pudo enviar la venta a ningún shard.");
+    false
 }
