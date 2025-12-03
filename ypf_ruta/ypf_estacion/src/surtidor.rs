@@ -25,22 +25,7 @@ pub struct NuevoVehiculo {
     pub monto: u64,
 }
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct AutoEnCola {
-    pub surtidor_id: SurtidorId,
-    pub tarjeta_id: TarjetaId,
-    pub monto: u64,
-}
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct VentaAutorizada {
-    pub surtidor_id: SurtidorId,
-    pub tarjeta_id: TarjetaId,
-    pub monto: u64,
-    pub autorizada: bool,
-}
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -96,7 +81,7 @@ impl Actor for Surtidor {
 impl Handler<NuevoVehiculo> for Surtidor {
     type Result = ();
 
-    fn handle(&mut self, msg: NuevoVehiculo, _ctx: &mut Context<Self>) {
+    fn handle(&mut self, msg: NuevoVehiculo, ctx: &mut Context<Self>) {
         if msg.surtidor_id != self.id {
             println!(
                 "[Surtidor {}] Ignorando NuevoVehiculo destinado a surtidor {}",
@@ -110,35 +95,8 @@ impl Handler<NuevoVehiculo> for Surtidor {
             self.id, msg.tarjeta_id, msg.monto
         );
 
-        self.estacion.do_send(AutoEnCola {
-            surtidor_id: self.id,
-            tarjeta_id: msg.tarjeta_id,
-            monto: msg.monto,
-        });
-    }
-}
-
-impl Handler<VentaAutorizada> for Surtidor {
-    type Result = ();
-
-    fn handle(&mut self, msg: VentaAutorizada, ctx: &mut Context<Self>) {
-        if msg.surtidor_id != self.id {
-            println!(
-                "[Surtidor {}] Ignorando VentaAutorizada destinada a surtidor {}",
-                self.id, msg.surtidor_id
-            );
-            return;
-        }
-
-        if !msg.autorizada {
-            println!(
-                "[Surtidor {}] Carga DENEGADA para tarjeta {}.",
-                self.id, msg.tarjeta_id
-            );
-            return;
-        }
-
-        // Si está ocupado, encolar para más tarde
+        // La carga ya fue validada por la estación
+        // Si está ocupado, encolar; si no, iniciar carga
         if self.ocupado {
             println!(
                 "[Surtidor {}] Ocupado → encolando tarjeta {} (monto {}).",
@@ -169,7 +127,7 @@ impl Surtidor {
         );
 
         let estacion_addr = self.estacion.clone();
-        let this_addr = ctx.address();
+        let _this_addr = ctx.address();
         let venta_para_estacion = venta.clone();
 
         // Simulación de carga: 2 segundos
@@ -199,13 +157,8 @@ impl Surtidor {
                     act.id, next_tarjeta, next_monto
                 );
 
-                // Ya estaba autorizada: reenviamos mensaje interno al mismo actor
-                this_addr.do_send(VentaAutorizada {
-                    surtidor_id: act.id,
-                    tarjeta_id: next_tarjeta,
-                    monto: next_monto,
-                    autorizada: true,
-                });
+                // Procesar siguiente carga en la cola
+                act.iniciar_carga(next_tarjeta, next_monto, _ctx);
             }
         });
     }
@@ -225,20 +178,18 @@ mod tests {
         let estacion_addr = Estacion::new(999, 1000).start();
         let surtidor_addr = Surtidor::new(1, estacion_addr.clone()).start();
 
-        // Primera venta autorizada → debería iniciar carga inmediata
-        surtidor_addr.do_send(VentaAutorizada {
+        // Primera carga → debería iniciar carga inmediata
+        surtidor_addr.do_send(NuevoVehiculo {
             surtidor_id: 1,
             tarjeta_id: 10,
             monto: 100,
-            autorizada: true,
         });
 
-        // Segunda venta mientras está ocupado → debería ir a la cola
-        surtidor_addr.do_send(VentaAutorizada {
+        // Segunda carga mientras está ocupado → debería ir a la cola
+        surtidor_addr.do_send(NuevoVehiculo {
             surtidor_id: 1,
             tarjeta_id: 20,
             monto: 200,
-            autorizada: true,
         });
 
         // Esperamos > 4s para que se ejecuten los dos run_later (2s + 2s)
@@ -254,11 +205,10 @@ mod tests {
         let surtidor_addr = Surtidor::new(1, estacion_addr.clone()).start();
 
         // Mensaje destinado a otro surtidor → este debería ignorarlo
-        surtidor_addr.do_send(VentaAutorizada {
+        surtidor_addr.do_send(NuevoVehiculo {
             surtidor_id: 999,
             tarjeta_id: 10,
             monto: 100,
-            autorizada: true,
         });
 
         actix_rt::time::sleep(Duration::from_millis(200)).await;

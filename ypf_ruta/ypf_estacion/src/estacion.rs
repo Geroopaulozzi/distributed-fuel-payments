@@ -6,8 +6,8 @@ use ypf_tcp::{spawn_listener, TcpLine, TcpClient};
 use std::io;
 
 use crate::surtidor::{
-    AutoEnCola as SurtAutoEnCola, CargaCompleta as SurtCargaCompleta,
-    NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta, VentaAutorizada as SurtVentaAutorizada,
+    CargaCompleta as SurtCargaCompleta,
+    NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta,
 };
 
 pub type EstacionId = u64;
@@ -25,20 +25,9 @@ pub enum Conexion {
 #[derive(Serialize, Deserialize, Clone)]
 struct EstacionState {
     id: EstacionId,
-    limite_empresa_default: u64,
-
-    limites_empresas: HashMap<String, u64>,
-    limites_tarjetas: HashMap<TarjetaId, u64>,
 
     tarjeta_empresa: HashMap<TarjetaId, String>,
-    saldos_tarjetas: HashMap<TarjetaId, u64>,
-    saldos_empresa: HashMap<String, u64>,
-
     buffer_offline: Vec<Venta>,
-
-    pending_limits: HashMap<String, u64>,
-    pending_limits_tarjetas: HashMap<TarjetaId, u64>,
-
 }
 
 impl EstacionState {
@@ -57,19 +46,7 @@ pub struct NuevoVehiculo {
     pub monto: u64,
 }
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct ActualizarLimiteEmpresa {
-    pub empresa_id: String,
-    pub nuevo_limite: u64,
-}
-
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct ActualizarLimiteTarjeta {
-    pub tarjeta_id: TarjetaId,
-    pub nuevo_limite: u64,
-}
+// Limit update messages removed from Estación: shard is authoritative.
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -84,8 +61,6 @@ pub struct SubirVentasPendientes;
 pub struct RegistrarTarjeta {
     pub tarjeta_id: TarjetaId,
     pub empresa_id: String,
-    pub limite_individual: u64,
-    pub saldo_local: u64,
 }
 
 //=================== Estación ===================
@@ -93,18 +68,8 @@ pub struct RegistrarTarjeta {
 pub struct Estacion {
     pub id: EstacionId,
     pub conexion: Conexion,
-    pub limite_empresa_default: u64,
-
-    pub limites_empresas: HashMap<String, u64>,
-    pub limites_tarjetas: HashMap<TarjetaId, u64>,
     pub tarjeta_empresa: HashMap<TarjetaId, String>,
-    pub saldos_tarjetas: HashMap<TarjetaId, u64>,
-    pub saldos_empresa: HashMap<String, u64>,
-
     pub buffer_offline: Vec<Venta>,
-
-    pub pending_limits: HashMap<String, u64>,
-    pub pending_limits_tarjetas: HashMap<TarjetaId, u64>,
 
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
 
@@ -112,21 +77,16 @@ pub struct Estacion {
     pub next_shard_idx: usize,
 
     pub tcp_client: Option<TcpClient>,
+    // Optional shard address string (kept for configuration/reference)
+    pub shard_addr: Option<String>,
 }
 
 impl Estacion {
-    pub fn new(id: EstacionId, limite_empresa_default: u64) -> Self {
+    pub fn new(id: EstacionId, _limite_empresa_default: u64) -> Self {
         Self {
             id,
             conexion: Conexion::Online,
-            limite_empresa_default,
-            limites_empresas: HashMap::new(),
-            limites_tarjetas: HashMap::new(),
             tarjeta_empresa: HashMap::new(),
-            saldos_tarjetas: HashMap::new(),
-            saldos_empresa: HashMap::new(),
-            pending_limits: HashMap::new(),
-            pending_limits_tarjetas: HashMap::new(),
             buffer_offline: Vec::new(),
             surtidores: HashMap::new(),
             shard_hosts: vec![
@@ -136,6 +96,7 @@ impl Estacion {
             ],
             next_shard_idx: 0,
             tcp_client: None,
+            shard_addr: Some("127.0.0.1:4003".to_string()),
         }
     }
 
@@ -149,38 +110,12 @@ impl Estacion {
     //===================== Serialización a disco =====================
 
     fn to_state(&self) -> EstacionState {
-        EstacionState {
-            id: self.id,
-            limite_empresa_default: self.limite_empresa_default,
-
-            limites_empresas: self.limites_empresas.clone(),
-            limites_tarjetas: self.limites_tarjetas.clone(),
-
-            tarjeta_empresa: self.tarjeta_empresa.clone(),
-            saldos_tarjetas: self.saldos_tarjetas.clone(),
-            saldos_empresa: self.saldos_empresa.clone(),
-
-            buffer_offline: self.buffer_offline.clone(),
-
-            pending_limits: self.pending_limits.clone(),
-            pending_limits_tarjetas: self.pending_limits_tarjetas.clone(),
-        }
+        EstacionState { id: self.id, tarjeta_empresa: self.tarjeta_empresa.clone(), buffer_offline: self.buffer_offline.clone() }
     }
 
     fn apply_state(&mut self, st: EstacionState) {
-        self.limite_empresa_default = st.limite_empresa_default;
-
-        self.limites_empresas = st.limites_empresas;
-        self.limites_tarjetas = st.limites_tarjetas;
-
         self.tarjeta_empresa = st.tarjeta_empresa;
-        self.saldos_tarjetas = st.saldos_tarjetas;
-        self.saldos_empresa = st.saldos_empresa;
-
         self.buffer_offline = st.buffer_offline;
-
-        self.pending_limits = st.pending_limits;
-        self.pending_limits_tarjetas = st.pending_limits_tarjetas;
     }
 
     pub fn save_to_disk(&self) {
@@ -228,34 +163,7 @@ impl Estacion {
 
     //================ Autorización local para modo Offline ================
 
-    fn autorizar_local(&self, tarjeta_id: &TarjetaId, monto: u64) -> bool {
-        let limite_tarj = self.limites_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
-        let saldo_tarj = self.saldos_tarjetas.get(tarjeta_id).copied().unwrap_or(0);
-        println!(
-            "[Estación {}] Verificando límite tarjeta {}: saldo={} + monto={} <= limite={}",
-            self.id, tarjeta_id, saldo_tarj, monto, limite_tarj
-        );
-        if saldo_tarj + monto > limite_tarj {
-            return false;
-        }
-        
-
-        if let Some(emp_id) = self.tarjeta_empresa.get(tarjeta_id) {
-            let limite_emp = self
-                .limites_empresas
-                .get(emp_id)
-                .copied()
-                .unwrap_or(self.limite_empresa_default);
-
-            let saldo_emp = self.saldos_empresa.get(emp_id).copied().unwrap_or(0);
-
-            if saldo_emp + monto > limite_emp {
-                return false;
-            }
-        }
-
-        true
-    }
+    // Local authorization removed: shard is authoritative when online.
 
     // fn hosts_para_envio(&mut self) -> Vec<String> {
     //     if self.shard_hosts.is_empty() {
@@ -275,40 +183,36 @@ impl Estacion {
     // }
 
     fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
-        if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id) {
+        if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id).cloned() {
             match empresa_str.parse::<u64>() {
                 Ok(emp_id) => {
-                    // 1) Actualizamos saldos locales (como antes)
-                    *self
-                        .saldos_tarjetas
-                        .entry(venta.tarjeta_id)
-                        .or_default() += venta.monto;
-                    *self
-                        .saldos_empresa
-                        .entry(empresa_str.clone())
-                        .or_default() += venta.monto;
+                    // Construir comando VALIDAR_VENTA para enviar al shard
+                    let line = format!("VALIDAR_VENTA {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
 
-                    // 2) Construimos la línea de UPDATE
-                    let line =
-                        format!("UPDATE {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
-
-                    // 3) Copias para mover al futuro
+                    // Copias para mover al futuro
                     let hosts_bootstrap = self.shard_hosts.clone();
                     let venta_para_buffer = venta.clone();
                     let cliente_actual = self.tcp_client.take();
 
-                    // 4) Disparamos tarea async que usa conexión persistente
+                    // Disparar tarea async para validación
                     ctx.spawn(
                         enviar_update_con_cliente(cliente_actual, hosts_bootstrap, line)
                             .into_actor(self)
                             .map(move |(nuevo_cliente, ok), act, _ctx| {
-                                // Guardamos de vuelta el cliente (si quedó alguno sano)
                                 act.tcp_client = nuevo_cliente;
-
                                 if ok {
+                                    // Venta autorizada por shard. No local balances are kept.
                                     act.conexion = Conexion::Online;
+                                    println!(
+                                        "[Estación {}] Venta autorizada por shard: tarjeta={} monto={}",
+                                        act.id, venta_para_buffer.tarjeta_id, venta_para_buffer.monto
+                                    );
                                 } else {
-                                    act.marcar_offline_y_buffer(venta_para_buffer.clone());
+                                    // Venta rechazada por límite: simplemente imprimir denegada
+                                    println!(
+                                        "[Estación {}] Venta denegada: tarjeta={} monto={}",
+                                        act.id, venta_para_buffer.tarjeta_id, venta_para_buffer.monto
+                                    );
                                 }
                             }),
                     );
@@ -319,10 +223,6 @@ impl Estacion {
                         self.id, venta.tarjeta_id, empresa_str
                     );
                     self.marcar_offline_y_buffer(venta.clone());
-                    *self
-                        .saldos_tarjetas
-                        .entry(venta.tarjeta_id)
-                        .or_default() += venta.monto;
                 }
             }
         } else {
@@ -331,10 +231,6 @@ impl Estacion {
                 self.id, venta.tarjeta_id
             );
             self.marcar_offline_y_buffer(venta.clone());
-            *self
-                .saldos_tarjetas
-                .entry(venta.tarjeta_id)
-                .or_default() += venta.monto;
         }
     }
 
@@ -392,141 +288,6 @@ impl Handler<TcpLine> for Estacion {
         }
 
         match parts[0] {
-            // Two-phase commit prepare for changing company limit
-            "PREPARE_CAMBIAR_LIMITE_EMPRESA" => {
-                // PREPARE_CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
-                if parts.len() < 3 {
-                    return Some("PREPARE_FAIL invalid_args".to_string());
-                }
-                let empresa_id = parts[1].to_string();
-                let nuevo = match parts[2].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("PREPARE_FAIL invalid_limit".to_string()),
-                };
-
-                // Comprobar si la estación puede aceptar el nuevo límite
-                let current_empresa_saldo =
-                    self.saldos_empresa.get(&empresa_id).copied().unwrap_or(0);
-                if current_empresa_saldo > nuevo {
-                    // No podemos preparar si ya se superaría el límite
-                    return Some(format!("PREPARE_FAIL saldo_existe {current_empresa_saldo}"));
-                }
-
-                // Guardar cambio preparado y responder OK
-                self.pending_limits.insert(empresa_id.clone(), nuevo);
-                println!(
-                    "[Estación {}] PREPARE OK para empresa {} nuevo_limite={}",
-                    self.id, empresa_id, nuevo
-                );
-                return Some("PREPARE_OK".to_string());
-            }
-
-            // Two-phase commit prepare for changing tarjeta limit
-            "PREPARE_CAMBIAR_LIMITE_TARJETA" => {
-                // PREPARE_CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
-                if parts.len() < 3 {
-                    return Some("PREPARE_FAIL invalid_args".to_string());
-                }
-                let tarjeta_id = match parts[1].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("PREPARE_FAIL invalid_tarjeta".to_string()),
-                };
-                let nuevo = match parts[2].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("PREPARE_FAIL invalid_limit".to_string()),
-                };
-
-                // Comprobar si la estación puede aceptar el nuevo límite de tarjeta
-                let current_tarjeta_saldo =
-                    self.saldos_tarjetas.get(&tarjeta_id).copied().unwrap_or(0);
-                if current_tarjeta_saldo > nuevo {
-                    return Some(format!("PREPARE_FAIL saldo_existe {current_tarjeta_saldo}"));
-                }
-
-                // Guardar cambio preparado y responder OK
-                self.pending_limits_tarjetas.insert(tarjeta_id, nuevo);
-                println!(
-                    "[Estación {}] PREPARE OK tarjeta {} nuevo_limite={}",
-                    self.id, tarjeta_id, nuevo
-                );
-                return Some("PREPARE_OK".to_string());
-            }
-
-            // Commit: aplicar el cambio preparado
-            "COMMIT_CAMBIAR_LIMITE_EMPRESA" => {
-                if parts.len() < 3 {
-                    return Some("COMMIT_FAIL invalid_args".to_string());
-                }
-                let empresa_id = parts[1].to_string();
-                let nuevo = match parts[2].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("COMMIT_FAIL invalid_limit".to_string()),
-                };
-
-                // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
-                self.limites_empresas.insert(empresa_id.clone(), nuevo);
-                self.pending_limits.remove(&empresa_id);
-                println!(
-                    "[Estación {}] COMMIT aplicado para empresa {} nuevo_limite={}",
-                    self.id, parts[1], nuevo
-                );
-                return Some("COMMIT_OK".to_string());
-            }
-
-            // Abort: descartar cambio preparado
-            "ABORT_CAMBIAR_LIMITE_EMPRESA" => {
-                if parts.len() < 2 {
-                    return Some("ABORT_FAIL invalid_args".to_string());
-                }
-                let empresa_id = parts[1].to_string();
-                self.pending_limits.remove(&empresa_id);
-                println!(
-                    "[Estación {}] ABORT recibido para empresa {}",
-                    self.id, empresa_id
-                );
-                return Some("ABORTED".to_string());
-            }
-            // Abort/Commit para tarjeta
-            "COMMIT_CAMBIAR_LIMITE_TARJETA" => {
-                // COMMIT_CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
-                if parts.len() < 3 {
-                    return Some("COMMIT_FAIL invalid_args".to_string());
-                }
-                let tarjeta_id = match parts[1].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("COMMIT_FAIL invalid_tarjeta".to_string()),
-                };
-                let nuevo = match parts[2].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("COMMIT_FAIL invalid_limit".to_string()),
-                };
-
-                // Aplicar cambio (si había sido preparado, o aplicar de todos modos)
-                self.limites_tarjetas.insert(tarjeta_id, nuevo);
-                self.pending_limits_tarjetas.remove(&tarjeta_id);
-                println!(
-                    "[Estación {}] COMMIT aplicado para tarjeta {} nuevo_limite={}",
-                    self.id, tarjeta_id, nuevo
-                );
-                return Some("COMMIT_OK".to_string());
-            }
-
-            "ABORT_CAMBIAR_LIMITE_TARJETA" => {
-                // ABORT_CAMBIAR_LIMITE_TARJETA <tarjeta_id>
-                if parts.len() < 2 {
-                    return Some("ABORT_FAIL invalid_args".to_string());
-                }
-                let tarjeta_id = match parts[1].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Some("ABORT_FAIL invalid_tarjeta".to_string()),
-                };
-                self.pending_limits_tarjetas.remove(&tarjeta_id);
-                println!(
-                    "[Estación {}] ABORT recibido para tarjeta {}",
-                    self.id, tarjeta_id
-                );
-                return Some("ABORTED".to_string());
-            }
             // NUEVO_VEHICULO <surtidor_id> <tarjeta_id> <monto>
             "NUEVO_VEHICULO" => {
                 if parts.len() < 4 {
@@ -544,54 +305,15 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => return None,
                 };
-                if (&self).autorizar_local(&tarjeta_id, monto) {
-                    println!(
-                        "[Estación {}] NUEVO_VEHICULO autorizado: surtidor {} tarjeta {} monto {}",
-                        self.id, surtidor_id, tarjeta_id, monto
-                    );
-                    ctx.address().do_send(NuevoVehiculo {
-                    surtidor_id,
-                    tarjeta_id,
-                    monto,
-                });
-                } else {
-                    println!(
-                        "[Estación {}] NUEVO_VEHICULO NO autorizado: surtidor {} tarjeta {} monto {}",
-                        self.id, surtidor_id, tarjeta_id, monto
-                    );
-
-                }
+                // Nuevo vehículo: no local limits — always accept the request to start fueling.
+                println!(
+                    "[Estación {}] NUEVO_VEHICULO recibido: surtidor {} tarjeta {} monto {}",
+                    self.id, surtidor_id, tarjeta_id, monto
+                );
+                ctx.address().do_send(NuevoVehiculo { surtidor_id, tarjeta_id, monto });
 
             }
 
-            // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
-            "CAMBIAR_LIMITE_EMPRESA" => {
-                if parts.len() < 3 {
-                    return None;
-                }
-                let empresa_id = parts[1].to_string();
-                if let Ok(nuevo) = parts[2].parse::<u64>() {
-                    ctx.address().do_send(ActualizarLimiteEmpresa {
-                        empresa_id,
-                        nuevo_limite: nuevo,
-                    });
-                }
-            }
-
-            // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
-            "CAMBIAR_LIMITE_TARJETA" => {
-                if parts.len() < 3 {
-                    return None;
-                }
-                if let Ok(tid) = parts[1].parse::<u64>() {
-                    if let Ok(nuevo) = parts[2].parse::<u64>() {
-                        ctx.address().do_send(ActualizarLimiteTarjeta {
-                            tarjeta_id: tid,
-                            nuevo_limite: nuevo,
-                        });
-                    }
-                }
-            }
 
             "OFFLINE" => {
                 self.conexion = Conexion::Offline;
@@ -612,8 +334,8 @@ impl Handler<TcpLine> for Estacion {
 
             "PRINT" => {
                 println!(
-                    "[Estación {}] PRINT: limites_tarjetas={:?}, limites_empresas={:?}",
-                    self.id, self.limites_tarjetas, self.limites_empresas
+                    "[Estación {}] PRINT: tarjetas={:?}, buffer_offline_len={}",
+                    self.id, self.tarjeta_empresa.keys(), self.buffer_offline.len()
                 );
             }
 
@@ -631,39 +353,96 @@ impl Handler<TcpLine> for Estacion {
 impl Handler<NuevoVehiculo> for Estacion {
     type Result = ();
 
-    fn handle(&mut self, msg: NuevoVehiculo, _ctx: &mut Context<Self>) {
-        if let Some(surt) = self.surtidores.get(&msg.surtidor_id) {
-
-            surt.do_send(SurtNuevoVehiculo {
-                surtidor_id: msg.surtidor_id,
-                tarjeta_id: msg.tarjeta_id,
-                monto: msg.monto,
-            });
-        } else {
-            eprintln!(
-                "[Estación {}] Surtidor {} no existe.",
-                self.id, msg.surtidor_id
+    fn handle(&mut self, msg: NuevoVehiculo, ctx: &mut Context<Self>) {
+        // Verificar que la tarjeta está registrada
+        if !self.tarjeta_empresa.contains_key(&msg.tarjeta_id) {
+            println!(
+                "[Estación {}] Tarjeta {} no registrada - rechazando venta",
+                self.id, msg.tarjeta_id
             );
+            return;
         }
-    }
-}
 
-impl Handler<SurtAutoEnCola> for Estacion {
-    type Result = ();
-
-    fn handle(&mut self, msg: SurtAutoEnCola, _ctx: &mut Context<Self>) {
-        let ok = match self.conexion {
-            Conexion::Online => true,
-            Conexion::Offline => self.autorizar_local(&msg.tarjeta_id, msg.monto),
+        // Obtener empresa_id
+        let empresa_str = match self.tarjeta_empresa.get(&msg.tarjeta_id) {
+            Some(e) => e.clone(),
+            None => {
+                println!("[Estación {}] Error: tarjeta sin empresa", self.id);
+                return;
+            }
         };
 
-        if let Some(s) = self.surtidores.get(&msg.surtidor_id) {
-            s.do_send(SurtVentaAutorizada {
-                surtidor_id: msg.surtidor_id,
-                tarjeta_id: msg.tarjeta_id,
-                monto: msg.monto,
-                autorizada: ok,
-            });
+        let empresa_id = match empresa_str.parse::<u64>() {
+            Ok(id) => id,
+            Err(_) => {
+                println!("[Estación {}] Error: empresa_id inválida", self.id);
+                return;
+            }
+        };
+
+        // Según estado de conexión:
+        match self.conexion {
+            Conexion::Online => {
+                // Validar con el Shard usando el cliente TCP (crear/reusar)
+                let hosts_bootstrap = self.shard_hosts.clone();
+                let venta_para_buffer = Venta {
+                    tarjeta_id: msg.tarjeta_id,
+                    surtidor_id: msg.surtidor_id,
+                    monto: msg.monto,
+                };
+                let cliente_actual = self.tcp_client.take();
+                let estacion_id = self.id;
+
+                let line = format!("VALIDAR_VENTA {} {} {}", empresa_id, msg.tarjeta_id, msg.monto);
+
+                ctx.spawn(
+                    enviar_update_con_cliente(cliente_actual, hosts_bootstrap, line)
+                        .into_actor(self)
+                        .map(move |(nuevo_cliente, ok), act, _ctx| {
+                            act.tcp_client = nuevo_cliente;
+                            if ok {
+                                // Venta autorizada por shard. Enviar la orden al surtidor correspondiente.
+                                act.conexion = Conexion::Online;
+                                println!(
+                                    "[Estación {}] Shard autoriza: tarjeta={} monto={}",
+                                    estacion_id, venta_para_buffer.tarjeta_id, venta_para_buffer.monto
+                                );
+
+                                if let Some(surt) = act.surtidores.get(&venta_para_buffer.surtidor_id) {
+                                    surt.do_send(SurtNuevoVehiculo {
+                                        surtidor_id: venta_para_buffer.surtidor_id,
+                                        tarjeta_id: venta_para_buffer.tarjeta_id,
+                                        monto: venta_para_buffer.monto,
+                                    });
+                                } else {
+                                    eprintln!(
+                                        "[Estación {}] Surtidor {} no existe para venta autorizada",
+                                        act.id, venta_para_buffer.surtidor_id
+                                    );
+                                }
+                            } else {
+                                // Venta rechazada por límite: simplemente imprimir denegada
+                                println!(
+                                    "[Estación {}] Venta denegada: tarjeta={} monto={}",
+                                    act.id, venta_para_buffer.tarjeta_id, venta_para_buffer.monto
+                                );
+                            }
+                        }),
+                );
+            }
+            Conexion::Offline => {
+                // Offline: bufferizar la venta para enviar después
+                println!(
+                    "[Estación {}] Offline - bufferizando venta: tarjeta={} monto={}",
+                    self.id, msg.tarjeta_id, msg.monto
+                );
+                self.buffer_offline.push(Venta {
+                    tarjeta_id: msg.tarjeta_id,
+                    surtidor_id: msg.surtidor_id,
+                    monto: msg.monto,
+                });
+                self.save_to_disk();
+            }
         }
     }
 }
@@ -678,63 +457,24 @@ impl Handler<SurtCargaCompleta> for Estacion {
                     "[Estación {}] Enviando venta online: tarjeta={} monto={}",
                     self.id, msg.venta.tarjeta_id, msg.venta.monto
                 );
-
-                // Llamamos a la función privada para enviar la venta al shard
-                self.enviar_venta_al_shard(&msg.venta, _ctx);
             }
             Conexion::Offline => {
+                // When offline, ignore limits and consider the sale performed locally; buffer it for later upload.
                 self.buffer_offline.push(msg.venta.clone());
-                if let Some(empresa) = self.tarjeta_empresa.get(&msg.venta.tarjeta_id) {
-                    *self.saldos_empresa.entry(empresa.clone()).or_default() += msg.venta.monto;
-                }
-                *self
-                    .saldos_tarjetas
-                    .entry(msg.venta.tarjeta_id)
-                    .or_default() += msg.venta.monto;
             }
         }
     }
 }
-
-impl Handler<ActualizarLimiteEmpresa> for Estacion {
-    type Result = ();
-
-    fn handle(&mut self, msg: ActualizarLimiteEmpresa, _ctx: &mut Context<Self>) {
-        self.limites_empresas
-            .insert(msg.empresa_id.clone(), msg.nuevo_limite);
-        println!(
-            "[Estación {}] Nuevo límite empresa '{}' = {}",
-            self.id, msg.empresa_id, msg.nuevo_limite
-        );
-    }
-}
-
-impl Handler<ActualizarLimiteTarjeta> for Estacion {
-    type Result = ();
-
-    fn handle(&mut self, msg: ActualizarLimiteTarjeta, _ctx: &mut Context<Self>) {
-        self.limites_tarjetas
-            .insert(msg.tarjeta_id, msg.nuevo_limite);
-        println!(
-            "[Estación {}] Nuevo límite tarjeta {} = {}",
-            self.id, msg.tarjeta_id, msg.nuevo_limite
-        );
-    }
-}
-
 impl Handler<RegistrarTarjeta> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarTarjeta, _ctx: &mut Context<Self>) {
         self.tarjeta_empresa
             .insert(msg.tarjeta_id, msg.empresa_id.clone());
-        self.limites_tarjetas
-            .insert(msg.tarjeta_id, msg.limite_individual);
-        self.saldos_tarjetas.insert(msg.tarjeta_id, msg.saldo_local);
 
         println!(
-            "[Estación {}] Registrada tarjeta {} → empresa {} (límite {}, saldo {})",
-            self.id, msg.tarjeta_id, msg.empresa_id, msg.limite_individual, msg.saldo_local
+            "[Estación {}] Registrada tarjeta {} → empresa {}",
+            self.id, msg.tarjeta_id, msg.empresa_id
         );
     }
 }
