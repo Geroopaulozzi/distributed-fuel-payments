@@ -4,6 +4,7 @@ members = [
     "ypf_shard",
     "empresa",
     "ypf_tcp",
+    "cliente",
 ]
 
 resolver = "2"

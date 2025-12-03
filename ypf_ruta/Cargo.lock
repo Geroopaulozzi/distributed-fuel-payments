@@ -78,6 +78,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
+name = "cliente"
+version = "0.1.0"
+dependencies = [
+ "actix",
+ "actix-rt",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ypf_estacion",
+ "ypf_tcp",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
