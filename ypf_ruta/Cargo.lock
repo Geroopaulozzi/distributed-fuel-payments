@@ -490,6 +490,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "ypf_shard",
  "ypf_tcp",
 ]
 
@@ -502,7 +503,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "ypf_estacion",
  "ypf_tcp",
 ]
 
