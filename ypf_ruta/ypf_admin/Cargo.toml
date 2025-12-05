@@ -4,3 +4,12 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+actix = { workspace = true }
+actix-rt = { workspace = true }
+ypf_estacion = { path = "../ypf_estacion" }
+ypf_shard = { path = "../ypf_shard" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0"
+ypf_tcp = { path = "../ypf_tcp" }
+tokio = { version = "1", features = ["full"] }
+futures = "0.3.31"
