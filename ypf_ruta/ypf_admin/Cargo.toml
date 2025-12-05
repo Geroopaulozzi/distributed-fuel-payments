@@ -1,0 +1,6 @@
+[package]
+name = "ypf_admin"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
