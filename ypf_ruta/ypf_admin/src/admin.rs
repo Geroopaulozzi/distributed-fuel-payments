@@ -133,7 +133,6 @@ pub struct Admin {
 }
 
 impl Admin {
-    /// Crea el Admin leyendo `admin.json` (o el path que le pases)
     pub fn start_from_json(path: &str) -> std::io::Result<Self> {
         let data = std::fs::read_to_string(path)?;
         let cfg: AdminConfigRaw = serde_json::from_str(&data)
@@ -240,7 +239,6 @@ impl Admin {
         });
     }
 
-    /// helper para obtener los hosts (master + réplicas) de la región de una empresa
     fn hosts_de_region(&self, empresa_id: EmpresaId) -> Option<Vec<String>> {
         let empresa = self.empresas.get(&empresa_id)?;
         let region = &empresa.region;
@@ -533,7 +531,6 @@ impl Handler<ApplyLimiteTarjeta> for Admin {
     }
 }
 
-/// 2PC: ahora sobre hosts de shard (master + réplicas)
 impl Handler<CambiarLimiteEmpresa> for Admin {
     type Result = ();
 
@@ -823,5 +820,139 @@ async fn two_phase_commit_tarjeta(
             "[Admin {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado"
         );
         (conexiones, false)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::prelude::*; // para Context
+
+    fn admin_vacio() -> Admin {
+        Admin {
+            empresas: HashMap::new(),
+            shards: HashMap::new(),
+            conexiones: HashMap::new(),
+            json_path: "test_admin.json".to_string(),
+        }
+    }
+
+    #[test]
+    fn registrar_empresa_agrega_entrada() {
+        let mut admin = admin_vacio();
+        let mut ctx = Context::<Admin>::new();
+
+        let msg = RegistrarEmpresa {
+            empresa_id: 1,
+            nombre: "Empresa A".to_string(),
+            limite_empresa: 10_000,
+            region: "A".to_string(),
+        };
+
+        admin.handle(msg, &mut ctx);
+
+        assert_eq!(admin.empresas.len(), 1);
+        let e = admin.empresas.get(&1).expect("empresa no creada");
+        assert_eq!(e.empresa_id, 1);
+        assert_eq!(e.nombre, "Empresa A");
+        assert_eq!(e.limite_empresa, 10_000);
+        assert_eq!(e.region, "A");
+    }
+
+    #[test]
+    fn apply_limite_empresa_actualiza_valor() {
+        let mut admin = admin_vacio();
+        let mut ctx = Context::<Admin>::new();
+
+        admin.empresas.insert(
+            1,
+            EmpresaInfo {
+                empresa_id: 1,
+                nombre: "Empresa A".into(),
+                limite_empresa: 5_000,
+                tarjetas: HashMap::new(),
+                region: "A".into(),
+            },
+        );
+
+        let msg = ApplyLimiteEmpresa {
+            empresa_id: 1,
+            nuevo_limite: 20_000,
+        };
+
+        admin.handle(msg, &mut ctx);
+
+        let e = admin.empresas.get(&1).unwrap();
+        assert_eq!(e.limite_empresa, 20_000);
+    }
+
+    #[test]
+    fn apply_limite_tarjeta_actualiza_valor() {
+        let mut admin = admin_vacio();
+        let mut ctx = Context::<Admin>::new();
+
+        let mut tarjetas = HashMap::new();
+        tarjetas.insert(
+            100,
+            TarjetaInfo {
+                tarjeta_id: 100,
+                limite_individual: 1_000,
+                saldo_local: 0,
+            },
+        );
+
+        admin.empresas.insert(
+            1,
+            EmpresaInfo {
+                empresa_id: 1,
+                nombre: "Empresa A".into(),
+                limite_empresa: 5_000,
+                tarjetas,
+                region: "A".into(),
+            },
+        );
+
+        let msg = ApplyLimiteTarjeta {
+            empresa_id: 1,
+            tarjeta_id: 100,
+            nuevo_limite: 2_500,
+        };
+
+        admin.handle(msg, &mut ctx);
+
+        let e = admin.empresas.get(&1).unwrap();
+        let t = e.tarjetas.get(&100).unwrap();
+        assert_eq!(t.limite_individual, 2_500);
+    }
+
+    #[test]
+    fn hosts_de_region_devuelve_hosts_correctos() {
+        let mut admin = admin_vacio();
+
+        // shard región A con 3 nodos (master + 2 réplicas)
+        admin.shards.insert(
+            "A".to_string(),
+            vec![
+                "127.0.0.1:4100".to_string(),
+                "127.0.0.1:4101".to_string(),
+                "127.0.0.1:4102".to_string(),
+            ],
+        );
+
+        admin.empresas.insert(
+            1,
+            EmpresaInfo {
+                empresa_id: 1,
+                nombre: "Empresa A".into(),
+                limite_empresa: 5_000,
+                tarjetas: HashMap::new(),
+                region: "A".into(),
+            },
+        );
+
+        let hosts = admin.hosts_de_region(1).expect("no encontró región");
+        assert_eq!(hosts.len(), 3);
+        assert!(hosts.contains(&"127.0.0.1:4100".to_string()));
+        assert!(hosts.contains(&"127.0.0.1:4101".to_string()));
+        assert!(hosts.contains(&"127.0.0.1:4102".to_string()));
     }
 }
