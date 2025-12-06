@@ -1,5 +1,5 @@
 use actix::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use ypf_tcp::{spawn_listener, TcpClient, TcpLine};
@@ -29,6 +29,30 @@ struct AdminJson {
     shards: Vec<ShardJson>,
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+struct Tarjeta {
+    tarjeta_id: u64,
+    limite_individual: u64,
+    saldo_local: u64,
+}
+
+#[derive(Deserialize)]
+struct EmpresaJson {
+    empresa_id: u64,
+    nombre: String,
+    limite_empresa: u64,
+    tarjetas: Vec<Tarjeta>,
+    estaciones: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct EmpresaParaShard {
+    empresa_id: u64,
+    nombre: String,
+    limite_empresa: u64,
+    tarjetas: Vec<Tarjeta>,
+    estaciones: Vec<(u64, String)>,
+}
 
 // =================== Actor Admin ==================
 pub struct Admin {
@@ -70,6 +94,92 @@ impl Admin {
             }
         });
     }
+
+    // ================== Envío a shard ===================
+    fn enviar_a_shard(
+        &mut self,
+        ctx: &mut Context<Self>,
+        shard_id: RegionId,
+        host: String,
+        line: String,
+    ) {
+        let prev_conn = self.shards.get_mut(&shard_id).and_then(|(_, c)| c.take());
+
+        ctx.spawn(
+            async move {
+                let mut client = match prev_conn {
+                    Some(c) => c,
+                    None => match TcpClient::connect(&host).await {
+                        Ok(c) => {
+                            println!("[Admin] Conectado a {}", host);
+                            c
+                        }
+                        Err(e) => {
+                            eprintln!("[Admin] Error conectando a {}: {}", host, e);
+                            return None;
+                        }
+                    },
+                };
+
+                match client.send_line(&line).await {
+                    Ok(resp) => {
+                        println!("[Admin] Respuesta desde shard {}: {}", shard_id, resp);
+                        Some(client)
+                    }
+                    Err(e) => {
+                        eprintln!("[Admin] Error enviando a {}: {}", host, e);
+                        None
+                    }
+                }
+            }
+            .into_actor(self)
+            .map(move |nuevo_conn, act, _| {
+                if let Some((_, slot)) = act.shards.get_mut(&shard_id) {
+                    *slot = nuevo_conn;
+                }
+            }),
+        );
+    }
+
+    pub fn registrar_empresa(
+        &mut self,
+        ctx: &mut Context<Self>,
+        path_json: &str,
+    ) -> Result<String, String> {
+        let data = fs::read_to_string(path_json)
+            .map_err(|e| format!("Error leyendo {}: {}", path_json, e))?;
+
+        let empresa: EmpresaJson = serde_json::from_str(&data)
+            .map_err(|e| format!("JSON inválido: {}", e))?;
+
+        let empresa_shard = EmpresaParaShard {
+            empresa_id: empresa.empresa_id,
+            nombre: empresa.nombre,
+            limite_empresa: empresa.limite_empresa,
+            tarjetas: empresa.tarjetas,
+            estaciones: empresa
+                .estaciones
+                .into_iter()
+                .filter_map(|(k, v)| k.parse::<u64>().ok().map(|id| (id, v)))
+                .collect(),
+        };
+
+        let line_to_send = serde_json::to_string(&empresa_shard)
+            .map_err(|e| format!("Error serializando para shard: {}", e))?;
+
+        let shard_ids_hosts: Vec<(RegionId, String)> = self
+            .shards
+            .iter()
+            .map(|(id, (host, _))| (*id, host.clone()))
+            .collect();
+
+        for (id, host) in shard_ids_hosts {
+            self.enviar_a_shard(ctx, id, host, line_to_send.clone());
+        }
+
+        Ok("OK_REGISTRAR_EMPRESA".to_string())
+    }
+
 }
 
 // ================= Actor impl ====================
@@ -79,7 +189,6 @@ impl Actor for Admin {
     fn started(&mut self, ctx: &mut Self::Context) {
         println!("[Admin] Actor iniciado.");
 
-        // Listener TCP para recibir comandos (ej. PRINT)
         let listen_addr = "127.0.0.1:5000".to_string();
         println!("[Admin] escuchando TCP en {}", listen_addr);
         spawn_listener(listen_addr, ctx.address().recipient());
@@ -92,8 +201,9 @@ impl Actor for Admin {
 impl Handler<TcpLine> for Admin {
     type Result = Option<String>;
 
-    fn handle(&mut self, msg: TcpLine, _ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: TcpLine, ctx: &mut Context<Self>) -> Self::Result {
         let line = msg.0.trim();
+
         match line {
             "PRINT" => {
                 println!("[Admin] Estado de shards:");
@@ -107,7 +217,15 @@ impl Handler<TcpLine> for Admin {
                 }
                 Some("OK_PRINT".to_string())
             }
-            
+
+            _ if line.starts_with("REGISTRAR_EMPRESA ") => {
+                let path = line["REGISTRAR_EMPRESA ".len()..].trim();
+                match self.registrar_empresa(ctx, path) {
+                    Ok(resp) => Some(resp),
+                    Err(err) => Some(err),
+                }
+            }
+
             _ => {
                 println!("[Admin] Comando TCP desconocido: '{}'", line);
                 None
