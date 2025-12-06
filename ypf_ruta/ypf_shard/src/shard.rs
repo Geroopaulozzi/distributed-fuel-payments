@@ -1,9 +1,9 @@
 use actix::prelude::*;
 use std::collections::HashMap;
-use ypf_tcp::TcpLine;
+use ypf_tcp::{TcpLine, TcpClient};
 use serde::{Serialize, Deserialize};
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::{TcpListener},
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader}
 };
 use std::{fs, path::Path};
@@ -144,6 +144,7 @@ pub struct Shard {
     en_eleccion: bool,
     recibio_ok: bool,
     last_heartbeat: Option<Instant>,
+    cluster_conns: HashMap<String, TcpClient>,
 }
 
 impl Shard {
@@ -160,6 +161,7 @@ impl Shard {
             en_eleccion: false,
             recibio_ok: false,
             last_heartbeat: None,
+            cluster_conns: HashMap::new(),
         };
 
         shard.load_from_disk();
@@ -255,84 +257,88 @@ impl Shard {
         }
     }
 
-    fn enviar_linea_a_addr(addr: String, linea: String) {
-        tokio::spawn(async move {
-            match TcpStream::connect(&addr).await {
-                Ok(mut stream) => {
-                    if let Err(e) = stream.write_all(linea.as_bytes()).await {
-                        eprintln!("[Shard cluster] Error enviando a {}: {}", addr, e);
-                    }
-                    let _ = stream.shutdown().await;
-                }
-                Err(e) => {
-                    eprintln!("[Shard cluster] No se pudo conectar a {}: {}", addr, e);
-                }
-            }
-        });
-    }
-
-    fn enviar_heartbeat_a_peers(&self) {
+    fn enviar_heartbeat_a_peers(&mut self, ctx: &mut Context<Self>) {
         let my_id = self.id;
-        for peer in &self.peers {
-            let linea = format!("HEARTBEAT {}\n", my_id);
+
+        // Clonamos lo que necesitamos de self.peers para no mantener
+        // un préstamo inmutable mientras usamos &mut self
+        let destinos: Vec<(ShardId, String)> = self
+            .peers
+            .iter()
+            .map(|p| (p.id, p.addr.clone()))
+            .collect();
+
+        for (peer_id, addr) in destinos {
+            let linea = format!("HEARTBEAT {my_id}");
             println!(
                 "[Shard {}] Enviando HEARTBEAT a shard {} ({})",
-                self.id, peer.id, peer.addr
+                self.id, peer_id, addr
             );
-            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+            self.enviar_a_peer(ctx, addr, linea);
         }
     }
 
-    fn enviar_election_ok(&self, to_id: ShardId) {
+    fn enviar_election_ok(&mut self, ctx: &mut Context<Self>, to_id: ShardId) {
         if let Some(peer) = self.peers.iter().find(|p| p.id == to_id) {
-            let linea = format!("ELECTION_OK {}\n", self.id);
+            let linea = format!("ELECTION_OK {}", self.id);
             println!(
-                "[Shard {}] Enviando ELECTION_OK a shard {} ({})",
-                self.id, to_id, peer.addr
+                "[Shard {}] Enviando ELECTION_OK a shard {to_id} ({})",
+                self.id, peer.addr
             );
-            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+            self.enviar_a_peer(ctx, peer.addr.clone(), linea);
         } else {
             println!(
-                "[Shard {}] No conozco peer {} para ELECTION_OK",
-                self.id, to_id
+                "[Shard {}] No conozco peer {to_id} para ELECTION_OK",
+                self.id
             );
         }
     }
 
-    fn anunciar_coordinator(&self) {
+    fn anunciar_coordinator(&mut self, ctx: &mut Context<Self>) {
         let my_id = self.id;
-        for peer in &self.peers {
-            let linea = format!("COORDINATOR {}\n", my_id);
+
+        let destinos: Vec<(ShardId, String)> = self
+            .peers
+            .iter()
+            .map(|p| (p.id, p.addr.clone()))
+            .collect();
+
+        for (peer_id, addr) in destinos {
+            let linea = format!("COORDINATOR {my_id}");
             println!(
                 "[Shard {}] Anunciando COORDINATOR a shard {} ({})",
-                self.id, peer.id, peer.addr
+                self.id, peer_id, addr
             );
-            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+            self.enviar_a_peer(ctx, addr, linea);
         }
     }
-
-    fn enviar_election_a_peers_mayores(&self) {
+    fn enviar_election_a_peers_mayores(&mut self, ctx: &mut Context<Self>) {
         let my_id = self.id;
-        let peers_mayores: Vec<_> = self.peers.iter().filter(|p| p.id > my_id).cloned().collect();
+        let peers_mayores: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|p| p.id > my_id)
+            .cloned()
+            .collect();
 
         for peer in peers_mayores {
-            let linea = format!("ELECTION {}\n", my_id);
+            let linea = format!("ELECTION {my_id}");
             println!(
                 "[Shard {}] Enviando ELECTION a shard {} ({})",
                 self.id, peer.id, peer.addr
             );
-            Self::enviar_linea_a_addr(peer.addr.clone(), linea);
+            self.enviar_a_peer(ctx, peer.addr.clone(), linea);
         }
     }
 
-    fn convertirse_en_lider(&mut self, _ctx: &mut Context<Self>) {
+    fn convertirse_en_lider(&mut self, ctx: &mut Context<Self>) {
         println!("[Shard {}] Me proclamo LÍDER (Master)", self.id);
 
         self.role = Role::Master;
         self.leader_id = Some(self.id);
         self.en_eleccion = false;
         self.recibio_ok = false;
-        self.anunciar_coordinator();
+        self.anunciar_coordinator(ctx);
     }
 
     pub fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
@@ -354,7 +360,7 @@ impl Shard {
             return;
         }
 
-        self.enviar_election_a_peers_mayores();
+        self.enviar_election_a_peers_mayores(ctx);
 
         ctx.run_later(Duration::from_secs(3), |act, ctx| {
             if act.en_eleccion && !act.recibio_ok {
@@ -371,6 +377,19 @@ impl Shard {
             }
         });
     }
+    fn enviar_a_peer(&mut self, ctx: &mut Context<Self>, addr: String, linea: String) {
+        let cliente_existente = self.cluster_conns.remove(&addr);
+
+        ctx.spawn(
+            enviar_linea_cluster(cliente_existente, addr.clone(), linea)
+                .into_actor(self)
+                .map(move |nuevo_cli, act, _ctx| {
+                    if let Some(cli) = nuevo_cli {
+                        act.cluster_conns.insert(addr.clone(), cli);
+                    }
+                }),
+        );
+    }
 }
 
 // ===============================
@@ -384,18 +403,16 @@ impl Actor for Shard {
         println!("[Shard {}] Iniciado con rol: {:?}", self.id, self.role);
 
         // Autosave cada 5 segundos
-        ctx.run_interval(std::time::Duration::from_secs(5), |act, _ctx| {
+        ctx.run_interval(Duration::from_secs(5), |act, _ctx| {
             act.save_to_disk();
         });
 
-        // Enviar heartbeats cada 2 segundos si soy líder
-        ctx.run_interval(Duration::from_secs(2), |act, _ctx| {
+        ctx.run_interval(Duration::from_secs(2), |act, ctx| {
             if act.leader_id == Some(act.id) {
-                act.enviar_heartbeat_a_peers();
+                act.enviar_heartbeat_a_peers(ctx);
             }
         });
 
-        // Chequear timeout del líder cada 2 segundos
         ctx.run_interval(Duration::from_secs(2), |act, ctx| {
             act.chequear_timeout_lider(ctx);
         });
@@ -787,7 +804,7 @@ impl Handler<Election> for Shard {
         if msg.from_id < self.id {
             // El que me pidió tiene ID menor → yo tengo prioridad
             // 1) Le respondo ELECTION_OK
-            self.enviar_election_ok(msg.from_id);
+            self.enviar_election_ok(ctx,msg.from_id);
 
             // 2) Si no estoy en elección, inicio la mía
             if !self.en_eleccion {
@@ -862,5 +879,40 @@ impl Handler<HeartbeatMsg> for Shard {
         }
         self.en_eleccion = false;
         self.recibio_ok = false;
+    }
+}
+
+async fn enviar_linea_cluster(
+    cliente: Option<TcpClient>,
+    addr: String,
+    line: String,
+) -> Option<TcpClient> {
+    // 1) Reusar cliente si existe, sino conectar
+    let mut cli = match cliente {
+        Some(c) => c,
+        None => match TcpClient::connect(&addr).await {
+            Ok(c) => {
+                println!("[Shard cluster] Conectado a {addr}");
+                c
+            }
+            Err(e) => {
+                eprintln!("[Shard cluster] Error conectando a {addr}: {e}");
+                return None;
+            }
+        },
+    };
+
+    // 2) Enviar línea y leer respuesta (la ignoramos, pero sirve como keep-alive)
+    match cli.send_line(&line).await {
+        Ok(resp) => {
+            println!(
+                "[Shard cluster] Enviado a {addr}: '{line}' (resp: {resp})"
+            );
+            Some(cli)
+        }
+        Err(e) => {
+            eprintln!("[Shard cluster] Error enviando a {addr}: {e}");
+            None
+        }
     }
 }

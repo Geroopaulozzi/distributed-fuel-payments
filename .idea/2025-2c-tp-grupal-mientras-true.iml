@@ -9,6 +9,7 @@
       <sourceFolder url="file://$MODULE_DIR$/ypf_ruta/ypf_shard/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/ypf_ruta/ypf_tcp/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/ypf_ruta/ypf_estacion/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/ypf_ruta/cliente/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/ypf_ruta/target" />
     </content>
     <orderEntry type="inheritedJdk" />
