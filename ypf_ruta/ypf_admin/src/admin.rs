@@ -40,15 +40,12 @@ pub struct SendTcp {
 #[rtype(result = "()")]
 pub struct PrintState;
 
-/// Consulta / cambios usando empresa_id explícito
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct RegistrarEmpresa {
-    pub empresa_id: EmpresaId,
-    pub nombre: String,
-    pub limite_empresa: u64,
-    pub region: RegionId,
+    pub json_path: String,
 }
+
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -277,34 +274,14 @@ impl Handler<TcpLine> for Admin {
         match parts[0].to_uppercase().as_str() {
             "PRINT" => ctx.address().do_send(PrintState),
 
-            // REGISTRAR_EMPRESA <empresa_id> <region> <nombre> <limite>
-            "REGISTRAR_EMPRESA" if parts.len() >= 5 => {
-                let empresa_id = match parts[1].parse::<EmpresaId>() {
-                    Ok(id) => id,
-                    Err(_) => {
-                        println!("[Admin] REGISTRAR_EMPRESA: empresa_id inválido {}", parts[1]);
-                        return None;
-                    }
-                };
-
-                let region = parts[2].to_string();
-                let nombre = parts[3].to_string();
-
-                let limite = match parts[4].parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        println!("[Admin] REGISTRAR_EMPRESA: límite inválido {}", parts[4]);
-                        return None;
-                    }
-                };
-
-                ctx.address().do_send(RegistrarEmpresa {
-                    empresa_id,
-                    nombre,
-                    limite_empresa: limite,
-                    region,
-                });
+            // REGISTRAR_EMPRESA <ruta_json>
+            // REGISTRAR_EMPRESA <ruta_json>
+            "REGISTRAR_EMPRESA" if parts.len() >= 2 => {
+                let path = parts[1].to_string();
+                ctx.address().do_send(RegistrarEmpresa { json_path: path });
             }
+
+
 
             // CONSULTAR_EMPRESA <empresa_id>
             "CONSULTAR_EMPRESA" if parts.len() >= 2 => {
@@ -443,48 +420,114 @@ impl Handler<RegistrarEmpresa> for Admin {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarEmpresa, _ctx: &mut Context<Self>) {
-        // Cantidad de tarjetas default por empresa
-        const NUM_TARJETAS_DEFAULT: u64 = 3;
+        use serde::Deserialize;
+        use std::fs;
 
-        // Instanciamos las tarjetas de la empresa
+        #[derive(Deserialize)]
+        struct EmpresaConfigRaw {
+            empresa_id: EmpresaId,
+            nombre: String,
+            limite_empresa: u64,
+            tarjetas: Vec<RawTarjeta>,
+            // lo tenemos en el JSON pero por ahora Admin no lo usa
+            estaciones: Option<HashMap<String, String>>,
+        }
+
+        #[derive(Deserialize)]
+        struct RawTarjeta {
+            tarjeta_id: serde_json::Value,
+            limite_individual: u64,
+            saldo_local: u64,
+        }
+
+        let path = msg.json_path;
+
+        // Leer archivo JSON
+        let data = match fs::read_to_string(&path) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("[Admin] Error leyendo empresa JSON {path}: {e}");
+                return;
+            }
+        };
+
+        // Parsear JSON
+        let cfg: EmpresaConfigRaw = match serde_json::from_str(&data) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[Admin] Error parseando empresa JSON {path}: {e}");
+                return;
+            }
+        };
+
+        // Parsear tarjetas (aceptamos número o string para tarjeta_id)
         let mut tarjetas = HashMap::new();
-        for i in 0..NUM_TARJETAS_DEFAULT {
-            // ID de tarjeta único y reproducible: empresa_id * 1000 + i
-            let tid = msg.empresa_id * 1000 + i;
+        for t in cfg.tarjetas {
+            let tid: u64 = match t.tarjeta_id {
+                serde_json::Value::Number(ref n) => match n.as_u64() {
+                    Some(v) => v,
+                    None => {
+                        eprintln!(
+                            "[Admin] tarjeta_id numérico fuera de rango en {path}: {n}"
+                        );
+                        continue;
+                    }
+                },
+                serde_json::Value::String(ref s) => match s.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!(
+                            "[Admin] tarjeta_id string inválido en {path}: '{s}' ({e})"
+                        );
+                        continue;
+                    }
+                },
+                other => {
+                    eprintln!(
+                        "[Admin] tarjeta_id debe ser string o number en {path}, vino: {other}"
+                    );
+                    continue;
+                }
+            };
 
             tarjetas.insert(
                 tid,
                 TarjetaInfo {
                     tarjeta_id: tid,
-                    // Por ahora le damos el mismo límite que a la empresa
-                    limite_individual: msg.limite_empresa,
-                    saldo_local: 0,
+                    limite_individual: t.limite_individual,
+                    saldo_local: t.saldo_local,
                 },
             );
         }
 
+        // Por ahora nos olvidamos de la región → usamos algo fijo
+        let region = "A".to_string();
+
         let info = EmpresaInfo {
-            empresa_id: msg.empresa_id,
-            nombre: msg.nombre,
-            limite_empresa: msg.limite_empresa,
+            empresa_id: cfg.empresa_id,
+            nombre: cfg.nombre,
+            limite_empresa: cfg.limite_empresa,
             tarjetas,
-            region: msg.region,
+            region,
         };
 
         self.empresas.insert(info.empresa_id, info);
 
-        let e = &self.empresas[&msg.empresa_id];
+        let e = &self.empresas[&cfg.empresa_id];
         println!(
-            "[Admin] Registrada empresa {} en región {} con límite {} – {} tarjetas creadas",
+            "[Admin] Registrada empresa {} ({}) con límite {} y {} tarjetas desde {}",
             e.empresa_id,
-            e.region,
+            e.nombre,
             e.limite_empresa,
-            e.tarjetas.len()
+            e.tarjetas.len(),
+            path
         );
 
         self.save_to_json();
     }
 }
+
+
 
 
 impl Handler<ConsultarSaldoEmpresa> for Admin {
