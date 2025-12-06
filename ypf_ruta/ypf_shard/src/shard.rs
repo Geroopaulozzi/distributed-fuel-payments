@@ -137,6 +137,7 @@ pub struct Shard {
     pub addr: String,
     pub peers: Vec<PeerInfo>,
     pub role: Role,
+    pub estaciones: Vec<String>,
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
     limites_empresas: HashMap<EmpresaId, u64>,
     limites_tarjetas: HashMap<TarjetaId, u64>,
@@ -145,10 +146,11 @@ pub struct Shard {
     recibio_ok: bool,
     last_heartbeat: Option<Instant>,
     cluster_conns: HashMap<String, TcpClient>,
+
 }
 
 impl Shard {
-    pub fn new(id: ShardId, role: Role, addr: String, peers: Vec<PeerInfo>) -> Self {
+    pub fn new(id: ShardId, role: Role, addr: String, peers: Vec<PeerInfo>, estaciones: Vec<String>, ) -> Self {
         let mut shard = Self {
             id,
             addr,
@@ -162,6 +164,7 @@ impl Shard {
             recibio_ok: false,
             last_heartbeat: None,
             cluster_conns: HashMap::new(),
+            estaciones,
         };
 
         shard.load_from_disk();
@@ -338,6 +341,7 @@ impl Shard {
         self.en_eleccion = false;
         self.recibio_ok = false;
         self.anunciar_coordinator(ctx);
+        self.notificar_nuevo_lider(ctx);
     }
 
     pub fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
@@ -388,6 +392,29 @@ impl Shard {
                     }
                 }),
         );
+    }
+
+    fn notificar_nuevo_lider(&mut self, ctx: &mut Context<Self>) {
+        // Mensaje simple: NUEVO_LIDER <shard_id> <ip:puerto_lider>
+        let linea = format!("NUEVO_LIDER {} {}", self.id, self.addr);
+
+        // Clonamos la lista para no pelear con el borrow de self
+        let destinos = self.estaciones.clone();
+
+        for estacion_addr in destinos {
+            // Reusamos la lógica de conexiones persistentes que ya tenés
+            let cliente_existente = self.cluster_conns.remove(&estacion_addr);
+
+            ctx.spawn(
+                enviar_linea_cluster(cliente_existente, estacion_addr.clone(), linea.clone())
+                    .into_actor(self)
+                    .map(move |nuevo_cli, act, _ctx| {
+                        if let Some(cli) = nuevo_cli {
+                            act.cluster_conns.insert(estacion_addr.clone(), cli);
+                        }
+                    }),
+            );
+        }
     }
 }
 

@@ -8,6 +8,7 @@ use ypf_shard::shard::{PeerInfo, Role, Shard, ShardId};
 struct ShardConfig {
     id: ShardId,
     addr: String,
+    estaciones: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +53,7 @@ async fn main() {
         my_id, my_info.addr
     );
 
-    let _addr = Shard::new(my_id, Role::Replica, my_info.addr.clone(), peers).start();
+    let _addr = Shard::new(my_id, Role::Replica, my_info.addr.clone(), peers,my_info.estaciones.clone()).start();
 
     println!("[main] Shard levantado. Ctrl+C para salir (solo este nodo).");
     tokio::signal::ctrl_c().await.unwrap();
