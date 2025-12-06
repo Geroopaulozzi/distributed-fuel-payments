@@ -128,6 +128,26 @@ pub struct HeartbeatMsg {
     pub leader_id: ShardId,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tarjeta {
+    pub tarjeta_id: u64,
+    pub limite_individual: u64,
+    pub saldo_local: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Message)]
+#[rtype(result = "()")]
+pub struct RegistrarEmpresa {
+    pub region_id: u64,
+    pub empresa_id: u64,
+    pub nombre: String,
+    pub limite_empresa: u64,
+    pub tarjetas: Vec<Tarjeta>,
+    pub estaciones: Vec<(u64, String)>,
+}
+
+
+
 // ===============================
 //             SHARD
 // ===============================
@@ -484,6 +504,41 @@ impl Actor for Shard {
                             }
                             Ok(_) => {
                                 let cmd = line.trim();
+                                if let Ok(empresa) = serde_json::from_str::<RegistrarEmpresa>(cmd) {
+                                    addr_clone
+                                        .send(ActualizarLimiteEmpresa {
+                                            empresa_id: empresa.empresa_id,
+                                            nuevo_limite: empresa.limite_empresa,
+                                        })
+                                        .await
+                                        .ok();
+
+                                    for t in &empresa.tarjetas {
+                                        addr_clone
+                                            .send(ActualizarLimiteTarjeta {
+                                                tarjeta_id: t.tarjeta_id,
+                                                nuevo_limite: t.limite_individual,
+                                            })
+                                            .await
+                                            .ok();
+
+                                        addr_clone
+                                            .send(UpdateSpending {
+                                                empresa_id: empresa.empresa_id,
+                                                tarjeta_id: t.tarjeta_id,
+                                                monto: t.saldo_local,
+                                            })
+                                            .await
+                                            .ok();
+                                    }
+
+
+                                    let _ = write_half
+                                        .write_all(b"OK_EMPRESA_REGISTRADA\n")
+                                        .await;
+                                    continue; // ya procesamos esta línea
+                                }
+
                                 let parts: Vec<&str> = cmd.split_whitespace().collect();
 
                                 match parts.get(0).map(|s| *s).unwrap_or("") {
@@ -933,6 +988,25 @@ impl Handler<ValidarVenta> for Shard {
         })
     }
 }
+
+
+impl Handler<RegistrarEmpresa> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: RegistrarEmpresa, _: &mut Context<Self>) -> Self::Result {
+        println!("[Shard {}] Registrando empresa {} en región {}", self.id, msg.empresa_id, msg.region_id);
+
+        self.limites_empresas.insert(msg.empresa_id, msg.limite_empresa);
+        let empresa_gastos = self.gastos.entry(msg.empresa_id).or_insert_with(HashMap::new);
+        for t in &msg.tarjetas {
+            self.limites_tarjetas.insert(t.tarjeta_id, t.limite_individual);
+            empresa_gastos.entry(t.tarjeta_id).or_insert(t.saldo_local);
+        }
+
+        self.save_to_disk();
+    }
+}
+
 
 impl Handler<Election> for Shard {
     type Result = ();

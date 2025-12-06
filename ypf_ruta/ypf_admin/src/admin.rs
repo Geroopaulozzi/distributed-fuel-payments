@@ -40,6 +40,7 @@ struct Tarjeta {
 struct EmpresaJson {
     empresa_id: u64,
     nombre: String,
+    region_id: RegionId,
     limite_empresa: u64,
     tarjetas: Vec<Tarjeta>,
     estaciones: HashMap<String, String>,
@@ -49,6 +50,7 @@ struct EmpresaJson {
 struct EmpresaParaShard {
     empresa_id: u64,
     nombre: String,
+    region_id: RegionId,
     limite_empresa: u64,
     tarjetas: Vec<Tarjeta>,
     estaciones: Vec<(u64, String)>,
@@ -155,6 +157,7 @@ impl Admin {
         let empresa_shard = EmpresaParaShard {
             empresa_id: empresa.empresa_id,
             nombre: empresa.nombre,
+            region_id: empresa.region_id,
             limite_empresa: empresa.limite_empresa,
             tarjetas: empresa.tarjetas,
             estaciones: empresa
