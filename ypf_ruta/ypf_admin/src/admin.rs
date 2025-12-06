@@ -443,23 +443,49 @@ impl Handler<RegistrarEmpresa> for Admin {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarEmpresa, _ctx: &mut Context<Self>) {
+        // Cantidad de tarjetas default por empresa
+        const NUM_TARJETAS_DEFAULT: u64 = 3;
+
+        // Instanciamos las tarjetas de la empresa
+        let mut tarjetas = HashMap::new();
+        for i in 0..NUM_TARJETAS_DEFAULT {
+            // ID de tarjeta único y reproducible: empresa_id * 1000 + i
+            let tid = msg.empresa_id * 1000 + i;
+
+            tarjetas.insert(
+                tid,
+                TarjetaInfo {
+                    tarjeta_id: tid,
+                    // Por ahora le damos el mismo límite que a la empresa
+                    limite_individual: msg.limite_empresa,
+                    saldo_local: 0,
+                },
+            );
+        }
+
         let info = EmpresaInfo {
             empresa_id: msg.empresa_id,
             nombre: msg.nombre,
             limite_empresa: msg.limite_empresa,
-            tarjetas: HashMap::new(),
+            tarjetas,
             region: msg.region,
         };
+
         self.empresas.insert(info.empresa_id, info);
 
+        let e = &self.empresas[&msg.empresa_id];
         println!(
-            "[Admin] Registrada empresa {} en región {} con límite {}",
-            msg.empresa_id, self.empresas[&msg.empresa_id].region, msg.limite_empresa
+            "[Admin] Registrada empresa {} en región {} con límite {} – {} tarjetas creadas",
+            e.empresa_id,
+            e.region,
+            e.limite_empresa,
+            e.tarjetas.len()
         );
 
         self.save_to_json();
     }
 }
+
 
 impl Handler<ConsultarSaldoEmpresa> for Admin {
     type Result = ();
@@ -856,7 +882,15 @@ mod tests {
         assert_eq!(e.nombre, "Empresa A");
         assert_eq!(e.limite_empresa, 10_000);
         assert_eq!(e.region, "A");
+
+        // ahora debería tener tarjetas instanciadas
+        assert!(!e.tarjetas.is_empty());
+        // ejemplo: chequeamos que exista la primera tarjeta 1000
+        let t = e.tarjetas.get(&1000).expect("no se creó la tarjeta default");
+        assert_eq!(t.limite_individual, 10_000);
+        assert_eq!(t.saldo_local, 0);
     }
+
 
     #[test]
     fn apply_limite_empresa_actualiza_valor() {
