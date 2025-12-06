@@ -46,7 +46,6 @@ pub struct RegistrarEmpresa {
     pub json_path: String,
 }
 
-
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ConsultarSaldoEmpresa {
@@ -281,14 +280,16 @@ impl Handler<TcpLine> for Admin {
                 ctx.address().do_send(RegistrarEmpresa { json_path: path });
             }
 
-
-
             // CONSULTAR_EMPRESA <empresa_id>
             "CONSULTAR_EMPRESA" if parts.len() >= 2 => {
                 if let Ok(eid) = parts[1].parse::<EmpresaId>() {
-                    ctx.address().do_send(ConsultarSaldoEmpresa { empresa_id: eid });
+                    ctx.address()
+                        .do_send(ConsultarSaldoEmpresa { empresa_id: eid });
                 } else {
-                    println!("[Admin] CONSULTAR_EMPRESA: empresa_id inválido {}", parts[1]);
+                    println!(
+                        "[Admin] CONSULTAR_EMPRESA: empresa_id inválido {}",
+                        parts[1]
+                    );
                 }
             }
 
@@ -297,14 +298,20 @@ impl Handler<TcpLine> for Admin {
                 let eid = match parts[1].parse::<EmpresaId>() {
                     Ok(v) => v,
                     Err(_) => {
-                        println!("[Admin] CONSULTAR_TARJETA: empresa_id inválido {}", parts[1]);
+                        println!(
+                            "[Admin] CONSULTAR_TARJETA: empresa_id inválido {}",
+                            parts[1]
+                        );
                         return None;
                     }
                 };
                 let tid = match parts[2].parse::<TarjetaId>() {
                     Ok(v) => v,
                     Err(_) => {
-                        println!("[Admin] CONSULTAR_TARJETA: tarjeta_id inválido {}", parts[2]);
+                        println!(
+                            "[Admin] CONSULTAR_TARJETA: tarjeta_id inválido {}",
+                            parts[2]
+                        );
                         return None;
                     }
                 };
@@ -384,7 +391,10 @@ impl Handler<TcpLine> for Admin {
             "TCP" if parts.len() >= 3 => {
                 let host = parts[1].to_string();
                 let mensaje = parts[2..].join(" ");
-                ctx.address().do_send(SendTcp { host, line: mensaje });
+                ctx.address().do_send(SendTcp {
+                    host,
+                    line: mensaje,
+                });
             }
 
             _ => println!("[Admin] Comando desconocido: {line}"),
@@ -467,18 +477,14 @@ impl Handler<RegistrarEmpresa> for Admin {
                 serde_json::Value::Number(ref n) => match n.as_u64() {
                     Some(v) => v,
                     None => {
-                        eprintln!(
-                            "[Admin] tarjeta_id numérico fuera de rango en {path}: {n}"
-                        );
+                        eprintln!("[Admin] tarjeta_id numérico fuera de rango en {path}: {n}");
                         continue;
                     }
                 },
                 serde_json::Value::String(ref s) => match s.parse::<u64>() {
                     Ok(v) => v,
                     Err(e) => {
-                        eprintln!(
-                            "[Admin] tarjeta_id string inválido en {path}: '{s}' ({e})"
-                        );
+                        eprintln!("[Admin] tarjeta_id string inválido en {path}: '{s}' ({e})");
                         continue;
                     }
                 },
@@ -526,9 +532,6 @@ impl Handler<RegistrarEmpresa> for Admin {
         self.save_to_json();
     }
 }
-
-
-
 
 impl Handler<ConsultarSaldoEmpresa> for Admin {
     type Result = ();
@@ -608,7 +611,10 @@ impl Handler<CambiarLimiteEmpresa> for Admin {
         let nuevo = msg.nuevo_limite;
 
         let Some(hosts) = self.hosts_de_region(empresa_id) else {
-            println!("[Admin] Cambiar límite empresa: empresa {} desconocida", empresa_id);
+            println!(
+                "[Admin] Cambiar límite empresa: empresa {} desconocida",
+                empresa_id
+            );
             return;
         };
 
@@ -675,24 +681,24 @@ impl Handler<CambiarLimiteTarjeta> for Admin {
                 tarjeta_id,
                 nuevo,
             )
-                .into_actor(self)
-                .map(move |(nuevas_conexiones, ok), act, _| {
-                    for (h, cli) in nuevas_conexiones {
-                        act.conexiones.insert(h, cli);
-                    }
-                    if ok {
-                        addr.do_send(ApplyLimiteTarjeta {
-                            empresa_id,
-                            tarjeta_id,
-                            nuevo_limite: nuevo,
-                        });
-                    } else {
-                        println!(
-                            "[Admin] 2PC ABORT – no se aplica nuevo límite tarjeta {} empresa {}",
-                            tarjeta_id, empresa_id
-                        );
-                    }
-                }),
+            .into_actor(self)
+            .map(move |(nuevas_conexiones, ok), act, _| {
+                for (h, cli) in nuevas_conexiones {
+                    act.conexiones.insert(h, cli);
+                }
+                if ok {
+                    addr.do_send(ApplyLimiteTarjeta {
+                        empresa_id,
+                        tarjeta_id,
+                        nuevo_limite: nuevo,
+                    });
+                } else {
+                    println!(
+                        "[Admin] 2PC ABORT – no se aplica nuevo límite tarjeta {} empresa {}",
+                        tarjeta_id, empresa_id
+                    );
+                }
+            }),
         );
     }
 }
@@ -885,9 +891,7 @@ async fn two_phase_commit_tarjeta(
             let line = format!("ABORT_CAMBIAR_LIMITE_TARJETA {tarjeta_id}");
             let _ = enviar_con_timeout(&mut conexiones, host, line, 2).await;
         }
-        println!(
-            "[Admin {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado"
-        );
+        println!("[Admin {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado");
         (conexiones, false)
     }
 }
@@ -929,11 +933,13 @@ mod tests {
         // ahora debería tener tarjetas instanciadas
         assert!(!e.tarjetas.is_empty());
         // ejemplo: chequeamos que exista la primera tarjeta 1000
-        let t = e.tarjetas.get(&1000).expect("no se creó la tarjeta default");
+        let t = e
+            .tarjetas
+            .get(&1000)
+            .expect("no se creó la tarjeta default");
         assert_eq!(t.limite_individual, 10_000);
         assert_eq!(t.saldo_local, 0);
     }
-
 
     #[test]
     fn apply_limite_empresa_actualiza_valor() {

@@ -1,9 +1,9 @@
 use actix::prelude::*;
-use std::collections::HashMap;
-use ypf_tcp::{TcpLine, TcpClient};
-use ypf_estacion::estacion::EstacionId;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::fs;
+use ypf_estacion::estacion::EstacionId;
+use ypf_tcp::{TcpClient, TcpLine};
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -89,7 +89,6 @@ impl Cliente {
     }
 }
 
-
 impl Actor for Cliente {
     type Context = Context<Self>;
 
@@ -101,7 +100,10 @@ impl Actor for Cliente {
         let port = 4500u16 + (self.cliente_id as u16);
         let listener = format!("127.0.0.1:{port}");
 
-        println!("[Cliente {}] Listening TCP en {}", self.cliente_id, listener);
+        println!(
+            "[Cliente {}] Listening TCP en {}",
+            self.cliente_id, listener
+        );
 
         ypf_tcp::spawn_listener(listener, ctx.address().recipient());
     }
@@ -119,7 +121,6 @@ impl Handler<TcpLine> for Cliente {
         }
 
         match parts[0].to_uppercase().as_str() {
-
             "PRINT" => ctx.address().do_send(PrintState),
 
             "CARGAR_VEHICULO" if parts.len() >= 5 => {
@@ -207,7 +208,6 @@ impl Handler<CargarVehiculo> for Cliente {
     }
 }
 
-
 impl Handler<PrintState> for Cliente {
     type Result = ();
 
@@ -220,14 +220,17 @@ impl Handler<PrintState> for Cliente {
                 "  Estación {} → {} ({})",
                 id,
                 host,
-                if conn.is_some() { "Conectado" } else { "No conectado" }
+                if conn.is_some() {
+                    "Conectado"
+                } else {
+                    "No conectado"
+                }
             );
         }
 
         println!("==================");
     }
 }
-
 
 impl Handler<EstacionesOnline> for Cliente {
     type Result = ();
@@ -277,7 +280,6 @@ async fn enviar_linea(
     host: String,
     line: String,
 ) -> (Option<TcpClient>, Option<String>) {
-
     let mut cli = match cliente {
         Some(c) => c,
         None => match TcpClient::connect(&host).await {

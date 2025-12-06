@@ -1,6 +1,6 @@
 use actix::prelude::*;
-use std::env;
 use cliente::cliente::Cliente;
+use std::env;
 
 #[actix_rt::main]
 async fn main() {

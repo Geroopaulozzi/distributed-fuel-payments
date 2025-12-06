@@ -25,8 +25,6 @@ pub struct NuevoVehiculo {
     pub monto: u64,
 }
 
-
-
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct CargaCompleta {

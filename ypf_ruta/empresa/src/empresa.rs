@@ -1,8 +1,8 @@
 use actix::prelude::*;
 use std::collections::HashMap;
-use ypf_estacion::estacion::EstacionId;
-use ypf_tcp::{TcpLine, TcpClient};
 use tokio::time::{timeout, Duration};
+use ypf_estacion::estacion::EstacionId;
+use ypf_tcp::{TcpClient, TcpLine};
 
 use serde::{Deserialize, Serialize};
 
@@ -620,7 +620,10 @@ impl Handler<EstacionesOnline> for Empresa {
 
     fn handle(&mut self, _msg: EstacionesOnline, ctx: &mut Context<Self>) {
         if self.estaciones.is_empty() {
-            println!("[Empresa {}] No hay estaciones registradas.", self.empresa_id);
+            println!(
+                "[Empresa {}] No hay estaciones registradas.",
+                self.empresa_id
+            );
             return;
         }
 
@@ -705,8 +708,7 @@ async fn two_phase_commit_empresa(
     // ===== PHASE 1: PREPARE =====
     for host in estaciones.iter() {
         let line = format!("PREPARE_CAMBIAR_LIMITE_EMPRESA {empresa_id} {nuevo}");
-        let (resp_opt, ok_net) =
-            enviar_con_timeout(&mut conexiones, host, line, 2).await;
+        let (resp_opt, ok_net) = enviar_con_timeout(&mut conexiones, host, line, 2).await;
 
         if !ok_net {
             prepare_ok = false;
@@ -718,16 +720,12 @@ async fn two_phase_commit_empresa(
                 ok_hosts.push(host.clone());
             }
             Some(resp) => {
-                println!(
-                    "[Empresa {empresa_id}] PREPARE rechazado por {host}: {resp}"
-                );
+                println!("[Empresa {empresa_id}] PREPARE rechazado por {host}: {resp}");
                 prepare_ok = false;
                 break;
             }
             None => {
-                println!(
-                    "[Empresa {empresa_id}] PREPARE sin respuesta desde {host}"
-                );
+                println!("[Empresa {empresa_id}] PREPARE sin respuesta desde {host}");
                 prepare_ok = false;
                 break;
             }
@@ -764,8 +762,7 @@ async fn two_phase_commit_tarjeta(
     // ===== PHASE 1: PREPARE =====
     for host in estaciones.iter() {
         let line = format!("PREPARE_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}");
-        let (resp_opt, ok_net) =
-            enviar_con_timeout(&mut conexiones, host, line, 2).await;
+        let (resp_opt, ok_net) = enviar_con_timeout(&mut conexiones, host, line, 2).await;
 
         if !ok_net {
             prepare_ok = false;
@@ -799,18 +796,14 @@ async fn two_phase_commit_tarjeta(
             let line = format!("COMMIT_CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo}");
             let _ = enviar_con_timeout(&mut conexiones, host, line, 2).await;
         }
-        println!(
-            "[Empresa {empresa_id}] 2PC COMMIT tarjeta {tarjeta_id} enviado a estaciones"
-        );
+        println!("[Empresa {empresa_id}] 2PC COMMIT tarjeta {tarjeta_id} enviado a estaciones");
         (conexiones, true)
     } else {
         for host in ok_hosts.iter() {
             let line = format!("ABORT_CAMBIAR_LIMITE_TARJETA {tarjeta_id}");
             let _ = enviar_con_timeout(&mut conexiones, host, line, 2).await;
         }
-        println!(
-            "[Empresa {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado"
-        );
+        println!("[Empresa {empresa_id}] 2PC ABORT tarjeta {tarjeta_id} ejecutado");
         (conexiones, false)
     }
 }

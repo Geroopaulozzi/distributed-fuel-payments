@@ -2,8 +2,8 @@ use actix::prelude::*;
 use std::io;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Message, Clone)]
 #[rtype(result = "Option<String>")]
@@ -11,7 +11,7 @@ pub struct TcpLine(pub String);
 
 pub type LineHandler = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Spawn listener TCP que reenvía líneas a un actor Actix 
+/// Spawn listener TCP que reenvía líneas a un actor Actix
 pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
     let dest_arc = Arc::new(dest);
 
@@ -100,8 +100,8 @@ pub fn spawn_listener(addr: String, dest: Recipient<TcpLine>) {
 }
 
 /* ============================================================
-   Cliente TCP con conexión persistente 
-   ============================================================ */
+Cliente TCP con conexión persistente
+============================================================ */
 #[derive(Debug)]
 pub struct TcpClient {
     addr: String,
@@ -143,4 +143,3 @@ impl TcpClient {
         Ok(resp.trim_end_matches(&['\r', '\n'][..]).to_string())
     }
 }
-

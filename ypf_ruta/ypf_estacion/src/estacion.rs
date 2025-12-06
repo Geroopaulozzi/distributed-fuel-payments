@@ -1,13 +1,12 @@
 use actix::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::{fs, path::Path};
-use ypf_tcp::{spawn_listener, TcpLine, TcpClient};
 use std::io;
+use std::{fs, path::Path};
+use ypf_tcp::{spawn_listener, TcpClient, TcpLine};
 
 use crate::surtidor::{
-    CargaCompleta as SurtCargaCompleta,
-    NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta,
+    CargaCompleta as SurtCargaCompleta, NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta,
 };
 
 pub type EstacionId = u64;
@@ -110,7 +109,11 @@ impl Estacion {
     //===================== Serialización a disco =====================
 
     fn to_state(&self) -> EstacionState {
-        EstacionState { id: self.id, tarjeta_empresa: self.tarjeta_empresa.clone(), buffer_offline: self.buffer_offline.clone() }
+        EstacionState {
+            id: self.id,
+            tarjeta_empresa: self.tarjeta_empresa.clone(),
+            buffer_offline: self.buffer_offline.clone(),
+        }
     }
 
     fn apply_state(&mut self, st: EstacionState) {
@@ -187,7 +190,10 @@ impl Estacion {
             match empresa_str.parse::<u64>() {
                 Ok(emp_id) => {
                     // Construir comando VALIDAR_VENTA para enviar al shard
-                    let line = format!("VALIDAR_VENTA {} {} {}", emp_id, venta.tarjeta_id, venta.monto);
+                    let line = format!(
+                        "VALIDAR_VENTA {} {} {}",
+                        emp_id, venta.tarjeta_id, venta.monto
+                    );
 
                     // Copias para mover al futuro
                     let hosts_bootstrap = self.shard_hosts.clone();
@@ -243,7 +249,6 @@ impl Estacion {
         self.buffer_offline.push(venta);
     }
 }
-
 
 //==================== Actor impl =====================
 
@@ -310,10 +315,12 @@ impl Handler<TcpLine> for Estacion {
                     "[Estación {}] NUEVO_VEHICULO recibido: surtidor {} tarjeta {} monto {}",
                     self.id, surtidor_id, tarjeta_id, monto
                 );
-                ctx.address().do_send(NuevoVehiculo { surtidor_id, tarjeta_id, monto });
-
+                ctx.address().do_send(NuevoVehiculo {
+                    surtidor_id,
+                    tarjeta_id,
+                    monto,
+                });
             }
-
 
             "OFFLINE" => {
                 self.conexion = Conexion::Offline;
@@ -335,7 +342,9 @@ impl Handler<TcpLine> for Estacion {
             "PRINT" => {
                 println!(
                     "[Estación {}] PRINT: tarjetas={:?}, buffer_offline_len={}",
-                    self.id, self.tarjeta_empresa.keys(), self.buffer_offline.len()
+                    self.id,
+                    self.tarjeta_empresa.keys(),
+                    self.buffer_offline.len()
                 );
             }
 
@@ -393,7 +402,10 @@ impl Handler<NuevoVehiculo> for Estacion {
                 let cliente_actual = self.tcp_client.take();
                 let estacion_id = self.id;
 
-                let line = format!("VALIDAR_VENTA {} {} {}", empresa_id, msg.tarjeta_id, msg.monto);
+                let line = format!(
+                    "VALIDAR_VENTA {} {} {}",
+                    empresa_id, msg.tarjeta_id, msg.monto
+                );
 
                 ctx.spawn(
                     enviar_update_con_cliente(cliente_actual, hosts_bootstrap, line)
@@ -405,10 +417,14 @@ impl Handler<NuevoVehiculo> for Estacion {
                                 act.conexion = Conexion::Online;
                                 println!(
                                     "[Estación {}] Shard autoriza: tarjeta={} monto={}",
-                                    estacion_id, venta_para_buffer.tarjeta_id, venta_para_buffer.monto
+                                    estacion_id,
+                                    venta_para_buffer.tarjeta_id,
+                                    venta_para_buffer.monto
                                 );
 
-                                if let Some(surt) = act.surtidores.get(&venta_para_buffer.surtidor_id) {
+                                if let Some(surt) =
+                                    act.surtidores.get(&venta_para_buffer.surtidor_id)
+                                {
                                     surt.do_send(SurtNuevoVehiculo {
                                         surtidor_id: venta_para_buffer.surtidor_id,
                                         tarjeta_id: venta_para_buffer.tarjeta_id,
@@ -554,20 +570,14 @@ async fn enviar_update_persistente(
                 return (Some(cliente), false);
             }
             let leader_addr = partes[1].to_string();
-            println!(
-                "[Estación] Redirigiendo a nuevo líder {}",
-                leader_addr
-            );
+            println!("[Estación] Redirigiendo a nuevo líder {}", leader_addr);
 
             match TcpClient::connect(&leader_addr).await {
                 Ok(mut nuevo_cliente) => {
                     let resp2 = nuevo_cliente.send_line(&line).await;
                     match resp2 {
                         Ok(r2) if r2.starts_with("OK ") => {
-                            println!(
-                                "[Estación] Venta aceptada por líder {}: {r2}",
-                                leader_addr
-                            );
+                            println!("[Estación] Venta aceptada por líder {}: {r2}", leader_addr);
                             (Some(nuevo_cliente), true)
                         }
                         Ok(r2) => {
@@ -578,10 +588,7 @@ async fn enviar_update_persistente(
                             (Some(nuevo_cliente), false)
                         }
                         Err(e2) => {
-                            eprintln!(
-                                "[Estación] Error enviando a líder {}: {e2}",
-                                leader_addr
-                            );
+                            eprintln!("[Estación] Error enviando a líder {}: {e2}", leader_addr);
                             (None, false)
                         }
                     }
@@ -618,5 +625,3 @@ async fn enviar_update_con_cliente(
         }
     }
 }
-
-
