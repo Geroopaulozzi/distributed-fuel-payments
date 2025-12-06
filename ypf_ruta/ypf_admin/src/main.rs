@@ -3,11 +3,9 @@ use ypf_admin::admin::Admin;
 
 #[actix_rt::main]
 async fn main() -> std::io::Result<()> {
-    let path = "config/admin.json"; // ajustá el path si hace falta
-    let admin = Admin::start_from_json(path)?;
-    let _addr = admin.start();
-
-    println!("[Admin] Levantado desde {path}");
+    let path = "admin.json";
+    let _addr = Admin::start_from_json(path)?.start();
+    println!("[Admin] Ruta iniciado desde {}", path);
     futures::future::pending::<()>().await;
     Ok(())
 }
