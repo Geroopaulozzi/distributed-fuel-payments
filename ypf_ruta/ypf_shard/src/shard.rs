@@ -802,6 +802,50 @@ impl Actor for Shard {
                                         }
                                     }
 
+                                    // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
+                                    "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 3 => {
+                                        match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                                            (Ok(emp_id), Ok(nuevo_limite)) => {
+                                                addr_clone.do_send(ActualizarLimiteEmpresa { empresa_id: emp_id, nuevo_limite });
+                                                let _ = write_half.write_all(b"OK LIMITE_ACTUALIZADO\n").await;
+                                            }
+                                            _ => {
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_arguments CAMBIAR_LIMITE_EMPRESA {} {}\n",
+                                                            parts.get(1).unwrap_or(&""),
+                                                            parts.get(2).unwrap_or(&"")
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
+                                            }
+                                        }
+                                    }
+
+                                    // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
+                                    "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
+                                        match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                                            (Ok(tar_id), Ok(nuevo_limite)) => {
+                                                addr_clone.do_send(ActualizarLimiteTarjeta { tarjeta_id: tar_id, nuevo_limite });
+                                                let _ = write_half.write_all(b"OK LIMITE_TARJETA_ACTUALIZADO\n").await;
+                                            }
+                                            _ => {
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_arguments CAMBIAR_LIMITE_TARJETA {} {}\n",
+                                                            parts.get(1).unwrap_or(&""),
+                                                            parts.get(2).unwrap_or(&"")
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
+                                            }
+                                        }
+                                    }
+
                                     other => {
                                         let _ = write_half
                                             .write_all(

@@ -229,6 +229,71 @@ impl Handler<TcpLine> for Admin {
                 }
             }
 
+            _ if line.starts_with("CAMBIAR_LIMITE_EMPRESA ") => {
+                let rest = line["CAMBIAR_LIMITE_EMPRESA ".len()..].trim();
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() < 2 {
+                    return Some("ERR CAMBIAR_LIMITE_EMPRESA requires <empresa_id> <nuevo_limite>".to_string());
+                }
+
+                let empresa_id = match parts[0].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid empresa_id".to_string()),
+                };
+
+                let nuevo_limite = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid nuevo_limite".to_string()),
+                };
+
+                // Enviar el comando a todos los shards registrados
+                let line_to_send = format!("CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo_limite);
+
+                let shard_ids_hosts: Vec<(RegionId, String)> = self
+                    .shards
+                    .iter()
+                    .map(|(id, (host, _))| (*id, host.clone()))
+                    .collect();
+
+                for (id, host) in shard_ids_hosts {
+                    self.enviar_a_shard(ctx, id, host, line_to_send.clone());
+                }
+
+                Some("OK_CAMBIO_ENVIADO".to_string())
+            }
+
+            _ if line.starts_with("CAMBIAR_LIMITE_TARJETA ") => {
+                let rest = line["CAMBIAR_LIMITE_TARJETA ".len()..].trim();
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() < 2 {
+                    return Some("ERR CAMBIAR_LIMITE_TARJETA requires <tarjeta_id> <nuevo_limite>".to_string());
+                }
+
+                let tarjeta_id = match parts[0].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid tarjeta_id".to_string()),
+                };
+
+                let nuevo_limite = match parts[1].parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid nuevo_limite".to_string()),
+                };
+
+                let line_to_send = format!("CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo_limite);
+
+                let shard_ids_hosts: Vec<(RegionId, String)> = self
+                    .shards
+                    .iter()
+                    .map(|(id, (host, _))| (*id, host.clone()))
+                    .collect();
+
+                for (id, host) in shard_ids_hosts {
+                    self.enviar_a_shard(ctx, id, host, line_to_send.clone());
+                }
+
+                Some("OK_CAMBIO_TARJETA_ENVIADO".to_string())
+            }
+
             _ => {
                 println!("[Admin] Comando TCP desconocido: '{}'", line);
                 None
