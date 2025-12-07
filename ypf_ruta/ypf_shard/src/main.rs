@@ -9,6 +9,7 @@ struct ShardConfig {
     id: ShardId,
     addr: String,
     estaciones: Vec<String>,
+    cluster_id: u64,   // “nombre” del cluster (región)
 }
 
 #[derive(Deserialize)]
@@ -18,7 +19,7 @@ struct ClusterConfig {
 
 #[actix_rt::main]
 async fn main() {
-    // ID por argumento
+    // ID del shard por argumento
     let args: Vec<String> = std::env::args().collect();
     let my_id: ShardId = args
         .get(1)
@@ -26,22 +27,37 @@ async fn main() {
         .parse()
         .expect("ID debe ser un número");
 
-    // Config desde archivo
+    // Leer config
     let config_str =
         fs::read_to_string("cluster_config.json").expect("No se pudo leer cluster_config.json");
     let config: ClusterConfig =
         serde_json::from_str(&config_str).expect("cluster_config.json inválido");
 
+    // Mi propia entrada
     let my_info = config
         .shards
         .iter()
         .find(|s| s.id == my_id)
         .unwrap_or_else(|| panic!("No hay entrada para id={my_id} en config"));
 
-    let peers: Vec<PeerInfo> = config
+    let my_cluster_id = my_info.cluster_id;
+
+    // Peers de MI cluster (master + réplicas de mi región)
+    let peers_grupo: Vec<PeerInfo> = config
         .shards
         .iter()
-        .filter(|s| s.id != my_id)
+        .filter(|s| s.id != my_id && s.cluster_id == my_cluster_id)
+        .map(|s| PeerInfo {
+            id: s.id,
+            addr: s.addr.clone(),
+        })
+        .collect();
+
+    // Masters globales “candidatos”: uno por cluster (id == cluster_id)
+    let masters_global: Vec<PeerInfo> = config
+        .shards
+        .iter()
+        .filter(|s| s.id == s.cluster_id)
         .map(|s| PeerInfo {
             id: s.id,
             addr: s.addr.clone(),
@@ -49,11 +65,20 @@ async fn main() {
         .collect();
 
     println!(
-        "[main] Iniciando Shard {} en {} (rol inicial = Replica)...",
-        my_id, my_info.addr
+        "[main] Iniciando Shard {} en {} (cluster_id={}, rol inicial = Replica)...",
+        my_id, my_info.addr, my_cluster_id
     );
 
-    let _addr = Shard::new(my_id, Role::Replica, my_info.addr.clone(), peers,my_info.estaciones.clone()).start();
+    let _addr = Shard::new(
+        my_id,
+        my_cluster_id,               
+        Role::Replica,
+        my_info.addr.clone(),
+        peers_grupo,
+        my_info.estaciones.clone(),
+        masters_global,
+    )
+        .start();
 
     println!("[main] Shard levantado. Ctrl+C para salir (solo este nodo).");
     tokio::signal::ctrl_c().await.unwrap();

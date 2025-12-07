@@ -511,7 +511,6 @@ impl Handler<NuevoVehiculo> for Estacion {
             }
 
             Conexion::Offline => {
-                // igual que ya tenías
                 println!(
                     "[Estación {}] Offline - bufferizando venta: tarjeta={} monto={}",
                     self.id, msg.tarjeta_id, msg.monto
