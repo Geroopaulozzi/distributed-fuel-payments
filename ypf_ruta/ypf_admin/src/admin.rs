@@ -154,6 +154,14 @@ impl Admin {
         let empresa: EmpresaJson = serde_json::from_str(&data)
             .map_err(|e| format!("JSON inválido: {}", e))?;
 
+        let region_id = empresa.region_id;
+
+        let host = self
+            .shards
+            .get(&region_id)
+            .map(|(host, _)| host.clone())
+            .ok_or_else(|| format!("No hay shard configurado para región {}", region_id))?;
+
         let empresa_shard = EmpresaParaShard {
             empresa_id: empresa.empresa_id,
             nombre: empresa.nombre,
@@ -170,18 +178,11 @@ impl Admin {
         let line_to_send = serde_json::to_string(&empresa_shard)
             .map_err(|e| format!("Error serializando para shard: {}", e))?;
 
-        let shard_ids_hosts: Vec<(RegionId, String)> = self
-            .shards
-            .iter()
-            .map(|(id, (host, _))| (*id, host.clone()))
-            .collect();
-
-        for (id, host) in shard_ids_hosts {
-            self.enviar_a_shard(ctx, id, host, line_to_send.clone());
-        }
+        self.enviar_a_shard(ctx, region_id, host, line_to_send);
 
         Ok("OK_REGISTRAR_EMPRESA".to_string())
     }
+
 
 }
 
