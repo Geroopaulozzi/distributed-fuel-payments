@@ -5,6 +5,18 @@ CONFIG="config"
 echo "Levantando todo el sistema..."
 
 ########################################
+#           ESTACIONES
+########################################
+
+gnome-terminal --title="Estaciones A" -- bash -c \
+"echo Levantando Estaciones A; cargo run -p ypf_estacion 1; exec bash"
+
+gnome-terminal --title="Estaciones B" -- bash -c \
+"echo Levantando Estaciones B; cargo run -p ypf_estacion 2; exec bash"
+
+sleep 1
+
+########################################
 #              SHARDS
 ########################################
 
@@ -17,18 +29,6 @@ gnome-terminal --title="Shard 2 (A)" -- bash -c \
 
 gnome-terminal --title="Shard 3 (A)" -- bash -c \
 "echo Levantando Shard 3; cargo run -p ypf_shard -- 3; exec bash"
-
-sleep 1
-
-########################################
-#           ESTACIONES
-########################################
-
-gnome-terminal --title="Estaciones A" -- bash -c \
-"echo Levantando Estaciones A; cargo run -p ypf_estacion -- $CONFIG/estaciones_A.json; exec bash"
-
-gnome-terminal --title="Estaciones B" -- bash -c \
-"echo Levantando Estaciones B; cargo run -p ypf_estacion -- $CONFIG/estaciones_B.json; exec bash"
 
 sleep 1
 
@@ -46,7 +46,7 @@ sleep 1
 ########################################
 
 gnome-terminal --title="Cliente 1" -- bash -c \
-"echo Levantando Cliente 1; cargo run -p cliente -- $CONFIG/cliente_1.json; exec bash"
+"echo Levantando Cliente 1; cargo run -p cliente; exec bash"
 
 # Cliente 2
 # gnome-terminal --title="Cliente 2" -- bash -c \
