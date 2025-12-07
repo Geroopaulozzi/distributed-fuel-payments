@@ -131,6 +131,58 @@ pub struct HeartbeatMsg {
     pub leader_id: ShardId,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tarjeta {
+    pub tarjeta_id: u64,
+    pub limite_individual: u64,
+    pub saldo_local: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Message)]
+#[rtype(result = "()")]
+pub struct RegistrarEmpresa {
+    pub region_id: u64,
+    pub empresa_id: u64,
+    pub nombre: String,
+    pub limite_empresa: u64,
+    pub tarjetas: Vec<Tarjeta>,
+    pub estaciones: Vec<(u64, String)>,
+}
+
+
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tarjeta {
+    pub tarjeta_id: u64,
+    pub limite_individual: u64,
+    pub saldo_local: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Message)]
+#[rtype(result = "()")]
+pub struct RegistrarEmpresa {
+    pub region_id: u64,
+    pub empresa_id: u64,
+    pub nombre: String,
+    pub limite_empresa: u64,
+    pub tarjetas: Vec<Tarjeta>,
+    pub estaciones: Vec<(u64, String)>,
+}
+
+
+
+#[derive(Message)]
+#[rtype(result = "Option<(ShardId, String)>")]
+pub struct MasterParaEmpresa {
+    pub empresa_id: EmpresaId,
+}
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct GlobalMasterMsg {
+    pub cluster_id: u64,
+    pub master_id: ShardId,
+    pub master_addr: String,
+}
 #[derive(Message)]
 #[rtype(result = "Option<(ShardId, String)>")]
 pub struct MasterParaEmpresa {
@@ -565,16 +617,51 @@ impl Actor for Shard {
                         let mut reader = BufReader::new(read_half);
                         let mut line = String::new();
 
-                        loop {
-                            line.clear();
-                            match reader.read_line(&mut line).await {
-                                Ok(0) => {
-                                    println!("[Shard TCP] Connection closed: {}", peer);
-                                    break;
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line).await {
+                            Ok(0) => {
+                                println!("[Shard TCP] Connection closed: {}", peer);
+                                break;
+                            }
+                            Ok(_) => {
+                                let cmd = line.trim();
+                                if let Ok(empresa) = serde_json::from_str::<RegistrarEmpresa>(cmd) {
+                                    addr_clone
+                                        .send(ActualizarLimiteEmpresa {
+                                            empresa_id: empresa.empresa_id,
+                                            nuevo_limite: empresa.limite_empresa,
+                                        })
+                                        .await
+                                        .ok();
+
+                                    for t in &empresa.tarjetas {
+                                        addr_clone
+                                            .send(ActualizarLimiteTarjeta {
+                                                tarjeta_id: t.tarjeta_id,
+                                                nuevo_limite: t.limite_individual,
+                                            })
+                                            .await
+                                            .ok();
+
+                                        addr_clone
+                                            .send(UpdateSpending {
+                                                empresa_id: empresa.empresa_id,
+                                                tarjeta_id: t.tarjeta_id,
+                                                monto: t.saldo_local,
+                                            })
+                                            .await
+                                            .ok();
+                                    }
+
+
+                                    let _ = write_half
+                                        .write_all(b"OK_EMPRESA_REGISTRADA\n")
+                                        .await;
+                                    continue; // ya procesamos esta línea
                                 }
-                                Ok(_) => {
-                                    let cmd = line.trim();
-                                    let parts: Vec<&str> = cmd.split_whitespace().collect();
+
+                                let parts: Vec<&str> = cmd.split_whitespace().collect();
 
                                     match parts.get(0).map(|s| *s).unwrap_or("") {
                                         "SAVE" => {
@@ -724,128 +811,156 @@ impl Actor for Shard {
                                                     .await;
                                             }
                                         }
-                                        // VALIDAR_VENTA <empresa_id> <tarjeta_id> <monto>
-                                        "VALIDAR_VENTA" if parts.len() >= 4 => {
-                                            match (
-                                                parts[1].parse::<EmpresaId>(),
-                                                parts[2].parse::<TarjetaId>(),
-                                                parts[3].parse::<u64>(),
-                                            ) {
-                                                (Ok(emp_id), Ok(tar_id), Ok(monto)) => {
-                                                    // Línea que vamos a forwardear si el dueño es otro shard
-                                                    let linea_forward = format!(
-                                                        "VALIDAR_VENTA {} {} {}",
-                                                        emp_id, tar_id, monto
-                                                    );
+                                    }
 
-                                                    match resolver_master_y_forward(
-                                                        addr_clone.clone(),
-                                                        my_id,
-                                                        emp_id,
-                                                        linea_forward,
-                                                        master_conns_clone.clone(),
-                                                    )
-                                                        .await
-                                                    {
-                                                        // Caso 1: el dueño es OTRO shard → reenviamos la respuesta que vino de ese shard
-                                                        Ok(Some(resp_line)) => {
-                                                            let out = format!("{}\n", resp_line);
-                                                            let _ = write_half
-                                                                .write_all(out.as_bytes())
-                                                                .await;
-                                                        }
-                                                        // Caso 2: el dueño soy YO → resuelvo local con tu lógica actual
-                                                        Ok(None) => {
-                                                            match addr_clone
-                                                                .send(ValidarVenta {
-                                                                    empresa_id: emp_id,
-                                                                    tarjeta_id: tar_id,
-                                                                    monto,
-                                                                })
-                                                                .await
-                                                            {
-                                                                Ok(resp) => {
-                                                                    let out = if resp.autorizada {
-                                                                        "OK VENTA_AUTORIZADA\n"
-                                                                            .to_string()
-                                                                    } else {
-                                                                        format!(
-                                                                            "ERR {}\n",
-                                                                            resp.razon
-                                                                        )
-                                                                    };
-                                                                    let _ = write_half
-                                                                        .write_all(
-                                                                            out.as_bytes(),
-                                                                        )
-                                                                        .await;
-                                                                }
-                                                                Err(e) => {
-                                                                    let _ = write_half
-                                                                        .write_all(
-                                                                            format!(
-                                                                                "ERR {}\n",
-                                                                                e
-                                                                            )
-                                                                                .as_bytes(),
-                                                                        )
-                                                                        .await;
-                                                                }
-                                                            }
-                                                        }
-                                                        // Caso 3: error resolviendo dueño o conectando
-                                                        Err(err) => {
-                                                            let _ = write_half
-                                                                .write_all(
-                                                                    format!(
-                                                                        "ERR {}\n",
-                                                                        err
-                                                                    )
-                                                                        .as_bytes(),
-                                                                )
-                                                                .await;
-                                                        }
-                                                    }
+                                    // VALIDAR_VENTA <empresa_id> <tarjeta_id> <monto>
+                                    "VALIDAR_VENTA" if parts.len() >= 4 => {
+                                        match (
+                                            parts[1].parse::<u64>(),
+                                            parts[2].parse::<u64>(),
+                                            parts[3].parse::<u64>(),
+                                        ) {
+                                            (Ok(emp_id), Ok(tar_id), Ok(monto)) => match addr_clone
+                                                .send(ValidarVenta {
+                                                    empresa_id: emp_id,
+                                                    tarjeta_id: tar_id,
+                                                    monto,
+                                                })
+                                                .await
+                                            {
+                                                Ok(resp) => {
+                                                    let out = if resp.autorizada {
+                                                        format!("OK VENTA_AUTORIZADA\n")
+                                                    } else {
+                                                        format!("ERR {}\n", resp.razon)
+                                                    };
+                                                    let _ =
+                                                        write_half.write_all(out.as_bytes()).await;
                                                 }
-                                                _ => {
+                                                Err(e) => {
                                                     let _ = write_half
                                                         .write_all(
-                                                            b"ERR invalid arguments for VALIDAR_VENTA\n",
+                                                            format!("ERR {}\n", e).as_bytes(),
                                                         )
                                                         .await;
                                                 }
+                                            },
+                                            _ => {
+                                                let _ = write_half
+                                                    .write_all(b"ERR invalid arguments for VALIDAR_VENTA\n")
+                                                    .await;
                                             }
                                         }
-                                        "GLOBAL_MASTER" if parts.len() >= 4 => {
-                                            // GLOBAL_MASTER <cluster_id> <master_id> <addr>
-                                            let cid_res = parts[1].parse::<u64>();
-                                            let mid_res = parts[2].parse::<ShardId>();
-                                            let addr_master = parts[3].to_string();
+                                    }
 
-                                            match (cid_res, mid_res) {
-                                                (Ok(cluster_id), Ok(master_id)) => {
-                                                    addr_clone.do_send(GlobalMasterMsg {
-                                                        cluster_id,
-                                                        master_id,
-                                                        master_addr: addr_master,
-                                                    });
-                                                    let _ = write_half.write_all(b"OK GLOBAL_MASTER\n").await;
-                                                }
-                                                _ => {
-                                                    let _ = write_half
-                                                        .write_all(b"ERR invalid GLOBAL_MASTER args\n")
-                                                        .await;
-                                                }
-                                            }
-                                        }
-                                        other => {
+                                    "ELECTION" if parts.len() >= 2 => {
+                                        if let Ok(from_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(Election { from_id });
+                                            let _ = write_half.write_all(b"OK ELECTION\n").await;
+                                        } else {
                                             let _ = write_half
                                                 .write_all(
-                                                    format!("ERR unknown {}\n", other).as_bytes(),
+                                                    format!("ERR invalid_from_id {}\n", parts[1])
+                                                        .as_bytes(),
                                                 )
                                                 .await;
                                         }
                                     }
+
+                                    "ELECTION_OK" if parts.len() >= 2 => {
+                                        if let Ok(from_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(ElectionOk { from_id });
+                                            let _ = write_half.write_all(b"OK ELECTION_OK\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(
+                                                    format!("ERR invalid_from_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
+                                                .await;
+                                        }
+                                    }
+
+                                    "COORDINATOR" if parts.len() >= 2 => {
+                                        if let Ok(leader_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(CoordinatorMsg { leader_id });
+                                            let _ = write_half.write_all(b"OK COORDINATOR\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(
+                                                    format!("ERR invalid_leader_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
+                                                .await;
+                                        }
+                                    }
+
+                                    "HEARTBEAT" if parts.len() >= 2 => {
+                                        if let Ok(leader_id) = parts[1].parse::<u64>() {
+                                            addr_clone.do_send(HeartbeatMsg { leader_id });
+                                            let _ = write_half.write_all(b"OK HEARTBEAT\n").await;
+                                        } else {
+                                            let _ = write_half
+                                                .write_all(
+                                                    format!("ERR invalid_leader_id {}\n", parts[1])
+                                                        .as_bytes(),
+                                                )
+                                                .await;
+                                        }
+                                    }
+
+                                    // CAMBIAR_LIMITE_EMPRESA <empresa_id> <nuevo_limite>
+                                    "CAMBIAR_LIMITE_EMPRESA" if parts.len() >= 3 => {
+                                        match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                                            (Ok(emp_id), Ok(nuevo_limite)) => {
+                                                addr_clone.do_send(ActualizarLimiteEmpresa { empresa_id: emp_id, nuevo_limite });
+                                                let _ = write_half.write_all(b"OK LIMITE_ACTUALIZADO\n").await;
+                                            }
+                                            _ => {
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_arguments CAMBIAR_LIMITE_EMPRESA {} {}\n",
+                                                            parts.get(1).unwrap_or(&""),
+                                                            parts.get(2).unwrap_or(&"")
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
+                                            }
+                                        }
+                                    }
+
+                                    // CAMBIAR_LIMITE_TARJETA <tarjeta_id> <nuevo_limite>
+                                    "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
+                                        match (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
+                                            (Ok(tar_id), Ok(nuevo_limite)) => {
+                                                addr_clone.do_send(ActualizarLimiteTarjeta { tarjeta_id: tar_id, nuevo_limite });
+                                                let _ = write_half.write_all(b"OK LIMITE_TARJETA_ACTUALIZADO\n").await;
+                                            }
+                                            _ => {
+                                                let _ = write_half
+                                                    .write_all(
+                                                        format!(
+                                                            "ERR invalid_arguments CAMBIAR_LIMITE_TARJETA {} {}\n",
+                                                            parts.get(1).unwrap_or(&""),
+                                                            parts.get(2).unwrap_or(&"")
+                                                        )
+                                                        .as_bytes(),
+                                                    )
+                                                    .await;
+                                            }
+                                        }
+                                    }
+
+                                    other => {
+                                        let _ = write_half
+                                            .write_all(
+                                                format!("ERR unknown {}\n", other).as_bytes(),
+                                            )
+                                            .await;
+                                    }
+                                }
 
                                     let _ = write_half.flush().await;
                                 }
@@ -1025,6 +1140,25 @@ impl Handler<ValidarVenta> for Shard {
         })
     }
 }
+
+
+impl Handler<RegistrarEmpresa> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: RegistrarEmpresa, _: &mut Context<Self>) -> Self::Result {
+        println!("[Shard {}] Registrando empresa {} en región {}", self.id, msg.empresa_id, msg.region_id);
+
+        self.limites_empresas.insert(msg.empresa_id, msg.limite_empresa);
+        let empresa_gastos = self.gastos.entry(msg.empresa_id).or_insert_with(HashMap::new);
+        for t in &msg.tarjetas {
+            self.limites_tarjetas.insert(t.tarjeta_id, t.limite_individual);
+            empresa_gastos.entry(t.tarjeta_id).or_insert(t.saldo_local);
+        }
+
+        self.save_to_disk();
+    }
+}
+
 
 impl Handler<Election> for Shard {
     type Result = ();
