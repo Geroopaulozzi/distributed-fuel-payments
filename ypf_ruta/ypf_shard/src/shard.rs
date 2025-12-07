@@ -44,9 +44,9 @@ struct ShardState {
     limites_tarjetas: HashMap<TarjetaId, u64>,
 }
 
-impl ShardState {
-    const FILE: &'static str = "data/shard_state.json";
-}
+// impl ShardState {
+//     const FILE: &'static str = "data/shard_state.json";
+// }
 
 // ===============================
 //       Mensajes Actix
@@ -228,6 +228,13 @@ impl Shard {
         shard
     }
 
+    fn state_file(&self) -> String {
+        // Si querés separar por cluster:
+        // format!("data/shard_{}_{}.json", self.cluster_id, self.id)
+
+        format!("data/shard_{}.json", self.id)
+    }
+
     fn to_state(&self) -> ShardState {
         ShardState {
             role: self.role,
@@ -245,33 +252,37 @@ impl Shard {
     }
 
     pub fn save_to_disk(&self) {
-        if let Some(parent) = Path::new(ShardState::FILE).parent() {
+        let path = self.state_file();
+
+        if let Some(parent) = Path::new(&path).parent() {
             let _ = fs::create_dir_all(parent);
         }
 
         match serde_json::to_string_pretty(&self.to_state()) {
             Ok(json) => {
-                if let Err(e) = fs::write(ShardState::FILE, json) {
-                    eprintln!("[Shard] Error guardando estado: {:?}", e);
+                if let Err(e) = fs::write(&path, json) {
+                    eprintln!("[Shard {}] Error guardando estado en {}: {:?}", self.id, path, e);
                 } else {
-                    println!("[Shard] Estado guardado en {}", ShardState::FILE);
+                    println!("[Shard {}] Estado guardado en {}", self.id, path);
                 }
             }
-            Err(e) => eprintln!("[Shard] Error serializando estado: {:?}", e),
+            Err(e) => eprintln!("[Shard {}] Error serializando estado: {:?}", self.id, e),
         }
     }
 
     pub fn load_from_disk(&mut self) {
-        match fs::read_to_string(ShardState::FILE) {
+        let path = self.state_file();
+
+        match fs::read_to_string(&path) {
             Ok(data) => match serde_json::from_str::<ShardState>(&data) {
                 Ok(st) => {
                     self.apply_state(st);
-                    println!("[Shard] Estado cargado desde {}", ShardState::FILE);
+                    println!("[Shard {}] Estado cargado desde {}", self.id, path);
                 }
-                Err(e) => eprintln!("[Shard] Error parseando estado: {:?}", e),
+                Err(e) => eprintln!("[Shard {}] Error parseando estado {}: {:?}", self.id, path, e),
             },
             Err(_) => {
-                println!("[Shard] No existe estado previo — iniciando Shard limpio");
+                println!("[Shard {}] No existe estado previo ({}) — iniciando Shard limpio", self.id, path);
             }
         }
     }
@@ -930,7 +941,31 @@ impl Actor for Shard {
                                                 }
                                             }
                                         }
+                                        "GLOBAL_MASTER" if parts.len() >= 4 => {
+                                            match (
+                                                parts[1].parse::<u64>(),
+                                                parts[2].parse::<u64>(),
+                                            ) {
+                                                (Ok(cluster_id), Ok(master_id)) => {
+                                                    let master_addr = parts[3].to_string();
 
+                                                    addr_clone.do_send(GlobalMasterMsg {
+                                                        cluster_id,
+                                                        master_id,
+                                                        master_addr,
+                                                    });
+
+                                                    let _ = write_half
+                                                        .write_all(b"OK GLOBAL_MASTER\n")
+                                                        .await;
+                                                }
+                                                _ => {
+                                                    let _ = write_half
+                                                        .write_all(b"ERR invalid_arguments GLOBAL_MASTER\n")
+                                                        .await;
+                                                }
+                                            }
+                                        }
                                         "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
                                             match (
                                                 parts[1].parse::<u64>(),
