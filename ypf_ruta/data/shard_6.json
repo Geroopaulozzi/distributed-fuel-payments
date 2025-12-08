@@ -1,16 +1,6 @@
 {
   "role": "Master",
-  "gastos": {
-    "2": {
-      "201": 0,
-      "202": 0
-    }
-  },
-  "limites_empresas": {
-    "2": 8000
-  },
-  "limites_tarjetas": {
-    "202": 3500,
-    "201": 5000
-  }
+  "gastos": {},
+  "limites_empresas": {},
+  "limites_tarjetas": {}
 }

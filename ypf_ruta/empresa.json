@@ -1,0 +1,21 @@
+{
+  "empresa_id": 1,
+  "nombre": "Empresa Test",
+  "limite_empresa": 15000,
+  "tarjetas": [
+    {
+      "tarjeta_id": 100,
+      "limite_individual": 3000,
+      "saldo_local": 0
+    },
+    {
+      "tarjeta_id": 101,
+      "limite_individual": 30000,
+      "saldo_local": 0
+    }
+  ],
+  "estaciones": {
+    "1": "127.0.0.1:4101",
+    "2": "127.0.0.1:4102"
+  }
+}

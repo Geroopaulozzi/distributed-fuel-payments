@@ -140,7 +140,6 @@ pub struct RegistrarEmpresa {
     pub nombre: String,
     pub limite_empresa: u64,
     pub tarjetas: Vec<Tarjeta>,
-    pub estaciones: Vec<(u64, String)>,
 }
 
 
@@ -1141,18 +1140,30 @@ impl Handler<RegistrarEmpresa> for Shard {
 
     fn handle(&mut self, msg: RegistrarEmpresa, _: &mut Context<Self>) -> Self::Result {
         println!(
-            "[Shard {}] Registrando empresa {} con dueño region_id={}",
-            self.id, msg.empresa_id, msg.region_id
+            "[Shard {}] RegistrarEmpresa: empresa_id={} region_id={} (mi cluster_id={})",
+            self.id, msg.empresa_id, msg.region_id, self.cluster_id
         );
 
-        // 1) Siempre: registrar en la tabla de dueños
-        self.empresas_por_shard
-            .insert(msg.empresa_id, msg.region_id as ShardId);
+        let es_mi_region = msg.region_id == self.cluster_id;
 
-        // 2) Solo si YO soy el dueño, guardo los datos "pesados"
-        if msg.region_id as ShardId == self.id {
+        // 1) Siempre: registrar en la tabla de dueños
+        //    - si la empresa es de "mi región", el dueño soy yo (self.id)
+        //    - si no, guardo el id que estás usando como referencia del dueño.
+        let owner_shard_id = if es_mi_region {
+            self.id
+        } else {
+            // por ahora dejamos region_id como "id lógico" del dueño;
+            // si después querés mapearlo a un ShardId real remoto, lo ajustamos.
+            msg.region_id as ShardId
+        };
+
+        self.empresas_por_shard
+            .insert(msg.empresa_id, owner_shard_id);
+
+        // 2) Solo si esta empresa pertenece a MI región, guardo los límites y saldos
+        if es_mi_region {
             println!(
-                "[Shard {}] Soy dueño de la empresa {}, guardo límites y saldos",
+                "[Shard {}] Soy dueño regional de la empresa {}, guardo límites y saldos",
                 self.id, msg.empresa_id
             );
 
@@ -1173,7 +1184,7 @@ impl Handler<RegistrarEmpresa> for Shard {
             }
         } else {
             println!(
-                "[Shard {}] NO soy dueño de la empresa {} (dueño es {}), guardo solo el mapping",
+                "[Shard {}] NO soy la región dueña de la empresa {} (region_id={}), guardo solo el mapping",
                 self.id, msg.empresa_id, msg.region_id
             );
         }
@@ -1181,6 +1192,7 @@ impl Handler<RegistrarEmpresa> for Shard {
         self.save_to_disk();
     }
 }
+
 
 
 impl Handler<Election> for Shard {
