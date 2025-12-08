@@ -611,7 +611,11 @@ impl Actor for Shard {
         ctx.run_interval(Duration::from_secs(2), |act, ctx| {
             act.chequear_timeout_lider(ctx);
         });
-
+        ctx.run_interval(Duration::from_secs(15), |act, ctx| {
+            if act.leader_id == Some(act.id) {
+                act.anunciar_master_global(ctx);
+            }
+        });
         // Listener TCP
         let listen_addr = self.addr.clone();
         let addr = ctx.address();
