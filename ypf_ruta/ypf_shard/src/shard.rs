@@ -175,15 +175,9 @@ pub struct Shard {
     pub peers: Vec<PeerInfo>,
     pub role: Role,
     pub estaciones: Vec<String>,
-
     pub cluster_id: u64,
-
-    // Lista de candidatos(direcciones de shards de otros clusters)
     pub masters: Vec<PeerInfo>,
-
-    // "cluster_id -> (master_id, addr_master)"
     masters_por_cluster: HashMap<u64, (ShardId, String)>,
-
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
     limites_empresas: HashMap<EmpresaId, u64>,
     limites_tarjetas: HashMap<TarjetaId, u64>,
@@ -192,8 +186,8 @@ pub struct Shard {
     recibio_ok: bool,
     last_heartbeat: Option<Instant>,
     cluster_conns: HashMap<String, TcpClient>,
+    empresas_por_shard: HashMap<EmpresaId, ShardId>,
 }
-
 
 impl Shard {
     pub fn new(
@@ -222,6 +216,7 @@ impl Shard {
             recibio_ok: false,
             last_heartbeat: None,
             cluster_conns: HashMap::new(),
+            empresas_por_shard: HashMap::new(),
         };
 
         shard.load_from_disk();
@@ -336,16 +331,23 @@ impl Shard {
     fn enviar_heartbeat_a_peers(&mut self, ctx: &mut Context<Self>) {
         let my_id = self.id;
 
-        // Clonamos lo que necesitamos de self.peers para no mantener
-        // un préstamo inmutable mientras usamos &mut self
-        let destinos: Vec<(ShardId, String)> =
-            self.peers.iter().map(|p| (p.id, p.addr.clone())).collect();
+        // Conjunto de direcciones que corresponden a SHARDS (no estaciones)
+        use std::collections::HashSet;
+        let peer_addrs: HashSet<&str> = self.peers.iter().map(|p| p.addr.as_str()).collect();
 
-        for (peer_id, addr) in destinos {
+        // Tomamos solo las conexiones vivas que son hacia peers
+        let destinos: Vec<String> = self
+            .cluster_conns
+            .keys()
+            .filter(|addr| peer_addrs.contains(addr.as_str()))
+            .cloned()
+            .collect();
+
+        for addr in destinos {
             let linea = format!("HEARTBEAT {my_id}");
             println!(
-                "[Shard {}] Enviando HEARTBEAT a shard {} ({})",
-                self.id, peer_id, addr
+                "[Shard {}] Enviando HEARTBEAT a shard ({})",
+                self.id, addr
             );
             self.enviar_a_peer(ctx, addr, linea);
         }
@@ -613,40 +615,13 @@ impl Actor for Shard {
 
                                     // 1) Intentar parsear primero como JSON de RegistrarEmpresa
                                     if let Ok(empresa) = serde_json::from_str::<RegistrarEmpresa>(cmd) {
-                                        // actualizar límites de empresa
-                                        addr_clone
-                                            .send(ActualizarLimiteEmpresa {
-                                                empresa_id: empresa.empresa_id,
-                                                nuevo_limite: empresa.limite_empresa,
-                                            })
-                                            .await
-                                            .ok();
-
-                                        // actualizar límites y saldos iniciales de tarjetas
-                                        for t in &empresa.tarjetas {
-                                            addr_clone
-                                                .send(ActualizarLimiteTarjeta {
-                                                    tarjeta_id: t.tarjeta_id,
-                                                    nuevo_limite: t.limite_individual,
-                                                })
-                                                .await
-                                                .ok();
-
-                                            addr_clone
-                                                .send(UpdateSpending {
-                                                    empresa_id: empresa.empresa_id,
-                                                    tarjeta_id: t.tarjeta_id,
-                                                    monto: t.saldo_local,
-                                                })
-                                                .await
-                                                .ok();
-                                        }
-
+                                        addr_clone.do_send(empresa);
                                         let _ = write_half
                                             .write_all(b"OK_EMPRESA_REGISTRADA\n")
                                             .await;
                                         let _ = write_half.flush().await;
-                                        continue; // ya procesamos esta línea
+
+                                        continue;
                                     }
 
                                     // 2) Comandos de texto
@@ -843,11 +818,8 @@ impl Actor for Shard {
                                                     {
                                                         // 1) Dueño es OTRO shard → respondemos lo que venga
                                                         Ok(Some(resp_line)) => {
-                                                            let out =
-                                                                format!("{resp_line}\n");
-                                                            let _ = write_half
-                                                                .write_all(out.as_bytes())
-                                                                .await;
+                                                            let out = format!("{resp_line}\n");
+                                                            let _ = write_half.write_all(out.as_bytes()).await;
                                                         }
                                                         // 2) Dueño soy yo → lógica local
                                                         Ok(None) => {
@@ -860,31 +832,16 @@ impl Actor for Shard {
                                                                 .await
                                                             {
                                                                 Ok(resp) => {
-                                                                    let out =
-                                                                        if resp.autorizada {
-                                                                            "OK VENTA_AUTORIZADA\n"
-                                                                                .to_string()
-                                                                        } else {
-                                                                            format!(
-                                                                                "ERR {}\n",
-                                                                                resp.razon
-                                                                            )
-                                                                        };
-                                                                    let _ = write_half
-                                                                        .write_all(
-                                                                            out.as_bytes(),
-                                                                        )
-                                                                        .await;
+                                                                    let out = if resp.autorizada {
+                                                                        "OK VENTA_AUTORIZADA\n".to_string()
+                                                                    } else {
+                                                                        format!("ERR {}\n", resp.razon)
+                                                                    };
+                                                                    let _ = write_half.write_all(out.as_bytes()).await;
                                                                 }
                                                                 Err(e) => {
                                                                     let _ = write_half
-                                                                        .write_all(
-                                                                            format!(
-                                                                                "ERR {}\n",
-                                                                                e
-                                                                            )
-                                                                                .as_bytes(),
-                                                                        )
+                                                                        .write_all(format!("ERR {}\n", e).as_bytes())
                                                                         .await;
                                                                 }
                                                             }
@@ -892,22 +849,14 @@ impl Actor for Shard {
                                                         // 3) Error resolviendo dueño
                                                         Err(err) => {
                                                             let _ = write_half
-                                                                .write_all(
-                                                                    format!(
-                                                                        "ERR {}\n",
-                                                                        err
-                                                                    )
-                                                                        .as_bytes(),
-                                                                )
+                                                                .write_all(format!("ERR {}\n", err).as_bytes())
                                                                 .await;
                                                         }
                                                     }
                                                 }
                                                 _ => {
                                                     let _ = write_half
-                                                        .write_all(
-                                                            b"ERR invalid arguments for VALIDAR_VENTA\n",
-                                                        )
+                                                        .write_all(b"ERR invalid arguments for VALIDAR_VENTA\n")
                                                         .await;
                                                 }
                                             }
@@ -1191,13 +1140,42 @@ impl Handler<RegistrarEmpresa> for Shard {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarEmpresa, _: &mut Context<Self>) -> Self::Result {
-        println!("[Shard {}] Registrando empresa {} en región {}", self.id, msg.empresa_id, msg.region_id);
+        println!(
+            "[Shard {}] Registrando empresa {} con dueño region_id={}",
+            self.id, msg.empresa_id, msg.region_id
+        );
 
-        self.limites_empresas.insert(msg.empresa_id, msg.limite_empresa);
-        let empresa_gastos = self.gastos.entry(msg.empresa_id).or_insert_with(HashMap::new);
-        for t in &msg.tarjetas {
-            self.limites_tarjetas.insert(t.tarjeta_id, t.limite_individual);
-            empresa_gastos.entry(t.tarjeta_id).or_insert(t.saldo_local);
+        // 1) Siempre: registrar en la tabla de dueños
+        self.empresas_por_shard
+            .insert(msg.empresa_id, msg.region_id as ShardId);
+
+        // 2) Solo si YO soy el dueño, guardo los datos "pesados"
+        if msg.region_id as ShardId == self.id {
+            println!(
+                "[Shard {}] Soy dueño de la empresa {}, guardo límites y saldos",
+                self.id, msg.empresa_id
+            );
+
+            self.limites_empresas
+                .insert(msg.empresa_id, msg.limite_empresa);
+
+            let empresa_gastos = self
+                .gastos
+                .entry(msg.empresa_id)
+                .or_insert_with(HashMap::new);
+
+            for t in &msg.tarjetas {
+                self.limites_tarjetas
+                    .insert(t.tarjeta_id, t.limite_individual);
+                empresa_gastos
+                    .entry(t.tarjeta_id)
+                    .or_insert(t.saldo_local);
+            }
+        } else {
+            println!(
+                "[Shard {}] NO soy dueño de la empresa {} (dueño es {}), guardo solo el mapping",
+                self.id, msg.empresa_id, msg.region_id
+            );
         }
 
         self.save_to_disk();
@@ -1305,12 +1283,16 @@ impl Handler<MasterParaEmpresa> for Shard {
     fn handle(&mut self, msg: MasterParaEmpresa, _ctx: &mut Context<Self>) -> Self::Result {
         let empresa_id = msg.empresa_id;
 
-        let owner_id = self.shard_duenio_de_empresa(empresa_id)?;
+        // 1) Miramos la tabla empresa -> shard dueño
+        let owner_id = self.empresas_por_shard.get(&empresa_id).copied()?;
+
+        // 2) Buscamos la IP:puerto de ese shard
         let owner_addr = self.shard_addr_by_id(owner_id)?;
 
         Some((owner_id, owner_addr))
     }
 }
+
 impl Handler<GlobalMasterMsg> for Shard {
     type Result = ();
 
@@ -1391,15 +1373,17 @@ async fn resolver_master_y_forward(
     linea_para_forward: String,
     master_conns: Arc<Mutex<HashMap<String, TcpClient>>>,
 ) -> Result<Option<String>, String> {
-
     // 1) Preguntar al actor quién es el dueño de esa empresa
     let destino = shard_addr
         .send(MasterParaEmpresa { empresa_id })
         .await
         .map_err(|e| format!("fallo MasterParaEmpresa: {e}"))?;
 
-    let (owner_id, owner_addr) =
-        destino.ok_or_else(|| format!("no hay shard dueño para empresa_id={}", empresa_id))?;
+    let (owner_id, owner_addr) = destino.ok_or_else(|| {
+        // acá antes decía "no hay shard dueño..."
+        // lo cambiamos por algo que después puedas matchear fácil del lado de Estación / admin
+        format!("EMPRESA_DESCONOCIDA {}", empresa_id)
+    })?;
 
     // 2) Si soy yo, el caller tiene que manejarlo localmente
     if owner_id == my_id {
@@ -1430,11 +1414,11 @@ async fn resolver_master_y_forward(
             resp
         }
     };
+
     println!(
         "[Routing] empresa_id={} → owner_id={} owner_addr={}",
         empresa_id, owner_id, owner_addr
     );
-
 
     Ok(Some(resp_line))
 }

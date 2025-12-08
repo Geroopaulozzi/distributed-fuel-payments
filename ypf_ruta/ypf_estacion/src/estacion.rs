@@ -12,7 +12,7 @@ use crate::surtidor::{
 pub type EstacionId = u64;
 pub type SurtidorId = u64;
 pub type TarjetaId = u64;
-
+pub type EmpresaId = u64;
 #[derive(Clone, Debug)]
 pub enum Conexion {
     Online,
@@ -24,8 +24,6 @@ pub enum Conexion {
 #[derive(Serialize, Deserialize, Clone)]
 struct EstacionState {
     id: EstacionId,
-
-    tarjeta_empresa: HashMap<TarjetaId, String>,
     buffer_offline: Vec<Venta>,
 }
 
@@ -55,19 +53,12 @@ pub struct ShardEnLinea;
 #[rtype(result = "()")]
 pub struct SubirVentasPendientes;
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct RegistrarTarjeta {
-    pub tarjeta_id: TarjetaId,
-    pub empresa_id: String,
-}
 
 //=================== Estación ===================
 
 pub struct Estacion {
     pub id: EstacionId,
     pub conexion: Conexion,
-    pub tarjeta_empresa: HashMap<TarjetaId, String>,
     pub buffer_offline: Vec<Venta>,
 
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
@@ -76,13 +67,11 @@ pub struct Estacion {
     // única referencia al shard: el líder actual
     pub shard_addr: Option<String>,
 }
-
 impl Estacion {
     pub fn new(id: EstacionId, _limite_empresa_default: u64) -> Self {
         Self {
             id,
             conexion: Conexion::Offline,
-            tarjeta_empresa: HashMap::new(),
             buffer_offline: Vec::new(),
             surtidores: HashMap::new(),
             tcp_client: None,
@@ -102,13 +91,11 @@ impl Estacion {
     fn to_state(&self) -> EstacionState {
         EstacionState {
             id: self.id,
-            tarjeta_empresa: self.tarjeta_empresa.clone(),
             buffer_offline: self.buffer_offline.clone(),
         }
     }
 
     fn apply_state(&mut self, st: EstacionState) {
-        self.tarjeta_empresa = st.tarjeta_empresa;
         self.buffer_offline = st.buffer_offline;
     }
 
@@ -177,80 +164,61 @@ impl Estacion {
     // }
 
     fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
-        if let Some(empresa_str) = self.tarjeta_empresa.get(&venta.tarjeta_id).cloned() {
-            match empresa_str.parse::<u64>() {
-                Ok(emp_id) => {
-                    // Si no tengo líder conocido, no intento ni conectar
-                    if self.shard_addr.is_none() {
-                        eprintln!(
-                            "[Estación {}] Sin líder configurado para shard, bufferizando venta.",
-                            self.id
-                        );
-                        self.marcar_offline_y_buffer(venta.clone());
-                        return;
-                    }
+        // Derivamos la empresa directamente del número de tarjeta combinado
+        let empresa_id = venta.tarjeta_id / 1000;
 
-                    let line = format!(
-                        "VALIDAR_VENTA {} {} {}",
-                        emp_id, venta.tarjeta_id, venta.monto
-                    );
-
-                    let venta_para_buffer = venta.clone();
-                    let cliente_actual = self.tcp_client.take();
-                    let shard_addr = self.shard_addr.clone();
-
-                    ctx.spawn(
-                        enviar_update_con_cliente(cliente_actual, shard_addr, line)
-                            .into_actor(self)
-                            .map(move |(nuevo_cliente, ok), act, _ctx| {
-                                // guardamos el cliente (puede ser None)
-                                act.tcp_client = nuevo_cliente;
-
-                                if ok {
-                                    act.conexion = Conexion::Online;
-                                    println!(
-                                        "[Estación {}] Venta autorizada por shard: tarjeta={} monto={}",
-                                        act.id,
-                                        venta_para_buffer.tarjeta_id,
-                                        venta_para_buffer.monto
-                                    );
-                                } else {
-                                    // Si no hay cliente, asumimos problema de conexión → OFFLINE
-                                    if act.tcp_client.is_none() {
-                                        eprintln!(
-                                            "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
-                                            act.id
-                                        );
-                                        act.shard_addr = None;
-                                        act.marcar_offline_y_buffer(venta_para_buffer.clone());
-                                    } else {
-                                        // Hubo respuesta pero no fue OK (por ejemplo, límite excedido)
-                                        println!(
-                                            "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
-                                            act.id,
-                                            venta_para_buffer.tarjeta_id,
-                                            venta_para_buffer.monto
-                                        );
-                                    }
-                                }
-                            }),
-                    );
-                }
-                Err(_) => {
-                    eprintln!(
-                        "[Estación {}] empresa_id inválido para tarjeta {}: {}",
-                        self.id, venta.tarjeta_id, empresa_str
-                    );
-                    self.marcar_offline_y_buffer(venta.clone());
-                }
-            }
-        } else {
+        // Si no tengo líder conocido, no intento ni conectar
+        if self.shard_addr.is_none() {
             eprintln!(
-                "[Estación {}] tarjeta {} no registrada, almacenando en buffer_offline",
-                self.id, venta.tarjeta_id
+                "[Estación {}] Sin líder configurado para shard, bufferizando venta.",
+                self.id
             );
             self.marcar_offline_y_buffer(venta.clone());
+            return;
         }
+
+        let line = format!(
+            "VALIDAR_VENTA {} {} {}",
+            empresa_id, venta.tarjeta_id, venta.monto
+        );
+        let venta_para_buffer = venta.clone();
+        let cliente_actual = self.tcp_client.take();
+        let shard_addr = self.shard_addr.clone();
+
+        ctx.spawn(
+            enviar_update_con_cliente(cliente_actual, shard_addr, line)
+                .into_actor(self)
+                .map(move |(nuevo_cliente, ok), act, _ctx| {
+                    // guardamos el cliente (puede ser None)
+                    act.tcp_client = nuevo_cliente;
+
+                    if ok {
+                        act.conexion = Conexion::Online;
+                        println!(
+                            "[Estación {}] Venta autorizada por shard: tarjeta={} monto={}",
+                            act.id,
+                            venta_para_buffer.tarjeta_id,
+                            venta_para_buffer.monto
+                        );
+                    } else {
+                        if act.tcp_client.is_none() {
+                            eprintln!(
+                                "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
+                                act.id
+                            );
+                            act.shard_addr = None;
+                            act.marcar_offline_y_buffer(venta_para_buffer.clone());
+                        } else {
+                            println!(
+                                "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
+                                act.id,
+                                venta_para_buffer.tarjeta_id,
+                                venta_para_buffer.monto
+                            );
+                        }
+                    }
+                }),
+        );
     }
     fn marcar_offline_y_buffer(&mut self, venta: Venta) {
         eprintln!(
@@ -383,9 +351,8 @@ impl Handler<TcpLine> for Estacion {
 
             "PRINT" => {
                 println!(
-                    "[Estación {}] PRINT: tarjetas={:?}, buffer_offline_len={}",
+                    "[Estación {}] PRINT: buffer_offline_len={}",
                     self.id,
-                    self.tarjeta_empresa.keys(),
                     self.buffer_offline.len()
                 );
             }
@@ -405,36 +372,12 @@ impl Handler<NuevoVehiculo> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: NuevoVehiculo, ctx: &mut Context<Self>) {
-        // Verificar que la tarjeta está registrada
-        if !self.tarjeta_empresa.contains_key(&msg.tarjeta_id) {
-            println!(
-                "[Estación {}] Tarjeta {} no registrada - rechazando venta",
-                self.id, msg.tarjeta_id
-            );
-            return;
-        }
+        // La estación YA NO verifica si la tarjeta está registrada.
+        // Solo deriva empresa a partir del número de tarjeta combinado.
+        let empresa_id = empresa_de_tarjeta(msg.tarjeta_id);
 
-        // Obtener empresa_id
-        let empresa_str = match self.tarjeta_empresa.get(&msg.tarjeta_id) {
-            Some(e) => e.clone(),
-            None => {
-                println!("[Estación {}] Error: tarjeta sin empresa", self.id);
-                return;
-            }
-        };
-
-        let empresa_id = match empresa_str.parse::<u64>() {
-            Ok(id) => id,
-            Err(_) => {
-                println!("[Estación {}] Error: empresa_id inválida", self.id);
-                return;
-            }
-        };
-
-        // Según estado de conexión:
         match self.conexion {
             Conexion::Online => {
-                // Si no hay líder conocido, nos vamos a OFFLINE y bufferizamos
                 if self.shard_addr.is_none() {
                     println!(
                         "[Estación {}] Sin líder de shard → OFFLINE y bufferizo venta",
@@ -476,7 +419,9 @@ impl Handler<NuevoVehiculo> for Estacion {
                                     venta_para_buffer.monto
                                 );
 
-                                if let Some(surt) = act.surtidores.get(&venta_para_buffer.surtidor_id) {
+                                if let Some(surt) =
+                                    act.surtidores.get(&venta_para_buffer.surtidor_id)
+                                {
                                     surt.do_send(SurtNuevoVehiculo {
                                         surtidor_id: venta_para_buffer.surtidor_id,
                                         tarjeta_id: venta_para_buffer.tarjeta_id,
@@ -488,28 +433,24 @@ impl Handler<NuevoVehiculo> for Estacion {
                                         act.id, venta_para_buffer.surtidor_id
                                     );
                                 }
+                            } else if act.tcp_client.is_none() {
+                                eprintln!(
+                                    "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
+                                    act.id
+                                );
+                                act.shard_addr = None;
+                                act.marcar_offline_y_buffer(venta_para_buffer.clone());
                             } else {
-                                // Si perdimos el cliente, asumimos caída de conexión → OFFLINE + buffer
-                                if act.tcp_client.is_none() {
-                                    eprintln!(
-                                        "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
-                                        act.id
-                                    );
-                                    act.shard_addr = None;
-                                    act.marcar_offline_y_buffer(venta_para_buffer.clone());
-                                } else {
-                                    println!(
-                                        "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
-                                        act.id,
-                                        venta_para_buffer.tarjeta_id,
-                                        venta_para_buffer.monto
-                                    );
-                                }
+                                println!(
+                                    "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
+                                    act.id,
+                                    venta_para_buffer.tarjeta_id,
+                                    venta_para_buffer.monto
+                                );
                             }
                         }),
                 );
             }
-
             Conexion::Offline => {
                 println!(
                     "[Estación {}] Offline - bufferizando venta: tarjeta={} monto={}",
@@ -525,6 +466,7 @@ impl Handler<NuevoVehiculo> for Estacion {
         }
     }
 }
+
 
 impl Handler<SurtCargaCompleta> for Estacion {
     type Result = ();
@@ -542,19 +484,6 @@ impl Handler<SurtCargaCompleta> for Estacion {
                 self.buffer_offline.push(msg.venta.clone());
             }
         }
-    }
-}
-impl Handler<RegistrarTarjeta> for Estacion {
-    type Result = ();
-
-    fn handle(&mut self, msg: RegistrarTarjeta, _ctx: &mut Context<Self>) {
-        self.tarjeta_empresa
-            .insert(msg.tarjeta_id, msg.empresa_id.clone());
-
-        println!(
-            "[Estación {}] Registrada tarjeta {} → empresa {}",
-            self.id, msg.tarjeta_id, msg.empresa_id
-        );
     }
 }
 
@@ -691,4 +620,13 @@ async fn enviar_update_con_cliente(
             (None, false)
         }
     }
+}
+
+// Helpers para desglosar el número combinado
+fn empresa_de_tarjeta(t: TarjetaId) -> EmpresaId {
+    t / 1000
+}
+
+fn numero_interno_tarjeta(t: TarjetaId) -> u64 {
+    t % 1000
 }
