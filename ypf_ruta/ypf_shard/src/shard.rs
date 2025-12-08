@@ -21,6 +21,8 @@ pub type TarjetaId = u64;
 pub type EmpresaId = u64;
 pub type ShardId = u64;
 
+pub type RegionName = String;
+
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
     pub id: ShardId,
@@ -45,7 +47,7 @@ struct ShardState {
     limites_empresas: HashMap<EmpresaId, u64>,
     limites_tarjetas: HashMap<TarjetaId, u64>,
     #[serde(default)]
-    empresas_por_region: HashMap<EmpresaId, u64>,
+    empresas_por_region: HashMap<EmpresaId, RegionName>,
 }
 
 // impl ShardState {
@@ -139,7 +141,7 @@ pub struct HeartbeatMsg {
 #[derive(Debug, Clone, Serialize, Deserialize, Message)]
 #[rtype(result = "()")]
 pub struct RegistrarEmpresa {
-    pub region_id: u64,
+    pub region_id: RegionName,
     pub empresa_id: u64,
     pub nombre: String,
     pub limite_empresa: u64,
@@ -162,7 +164,7 @@ pub struct MasterParaEmpresa {
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct GlobalMasterMsg {
-    pub cluster_id: u64,
+    pub cluster_id: RegionName,
     pub master_id: ShardId,
     pub master_addr: String,
 }
@@ -176,9 +178,9 @@ pub struct Shard {
     pub peers: Vec<PeerInfo>,
     pub role: Role,
     pub estaciones: Vec<String>,
-    pub cluster_id: u64,
+    pub cluster_id: RegionName,
     pub masters: Vec<PeerInfo>,
-    masters_por_cluster: HashMap<u64, (ShardId, String)>,
+    masters_por_cluster: HashMap<RegionName, (ShardId, String)>,
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
     limites_empresas: HashMap<EmpresaId, u64>,
     limites_tarjetas: HashMap<TarjetaId, u64>,
@@ -187,14 +189,14 @@ pub struct Shard {
     recibio_ok: bool,
     last_heartbeat: Option<Instant>,
     cluster_conns: HashMap<String, TcpClient>,
-    empresas_por_region: HashMap<EmpresaId, u64>,
+    empresas_por_region: HashMap<EmpresaId, RegionName>,
     pub admin_addr: Option<String>,
 }
 
 impl Shard {
     pub fn new(
         id: ShardId,
-        cluster_id: u64,
+        cluster_id: RegionName,
         role: Role,
         addr: String,
         peers: Vec<PeerInfo>,
@@ -349,10 +351,10 @@ impl Shard {
 
         for addr in destinos {
             let linea = format!("HEARTBEAT {my_id}");
-            println!(
-                "[Shard {}] Enviando HEARTBEAT a shard ({})",
-                self.id, addr
-            );
+            // println!(
+            //     "[Shard {}] Enviando HEARTBEAT a shard ({})",
+            //     self.id, addr
+            // );
             self.enviar_a_peer(ctx, addr, linea);
         }
     }
@@ -938,15 +940,13 @@ impl Actor for Shard {
                                             }
                                         }
                                         "GLOBAL_MASTER" if parts.len() >= 4 => {
-                                            match (
-                                                parts[1].parse::<u64>(),
-                                                parts[2].parse::<u64>(),
-                                            ) {
-                                                (Ok(cluster_id), Ok(master_id)) => {
+                                            let cluster_name = parts[1].to_string(); // "NORTE" / "SUR"
+                                            match parts[2].parse::<u64>() {
+                                                Ok(master_id) => {
                                                     let master_addr = parts[3].to_string();
 
                                                     addr_clone.do_send(GlobalMasterMsg {
-                                                        cluster_id,
+                                                        cluster_id: cluster_name,
                                                         master_id,
                                                         master_addr,
                                                     });
@@ -1194,11 +1194,11 @@ impl Handler<RegistrarEmpresa> for Shard {
 
         let es_mi_region = msg.region_id == self.cluster_id;
 
-        // 1) Siempre: registrar en la tabla empresa -> región dueña
+        // Siempre: registrar en la tabla empresa -> región dueña
         self.empresas_por_region
-            .insert(msg.empresa_id, msg.region_id);
+            .insert(msg.empresa_id, msg.region_id.clone());
 
-        // 2) Solo si esta empresa pertenece a MI región, guardo los límites y saldos
+        // Solo si esta empresa pertenece a MI región, guardo los límites y saldos
         if es_mi_region {
             println!(
                 "[Shard {}] Soy dueño regional de la empresa {}, guardo límites y saldos",
@@ -1334,25 +1334,21 @@ impl Handler<MasterParaEmpresa> for Shard {
     fn handle(&mut self, msg: MasterParaEmpresa, _ctx: &mut Context<Self>) -> Self::Result {
         let empresa_id = msg.empresa_id;
 
-        // 1) Miramos la tabla empresa -> región dueña
-        let owner_cluster_id = self.empresas_por_region.get(&empresa_id).copied()?;
+        let owner_cluster = self.empresas_por_region.get(&empresa_id)?.clone();
 
-        // 2) Si la empresa pertenece a MI región, el dueño soy yo
-        if owner_cluster_id == self.cluster_id {
+        if owner_cluster == self.cluster_id {
             return Some((self.id, self.addr.clone()));
         }
 
-        // 3) Si la empresa pertenece a OTRA región, buscamos en masters_por_cluster
         if let Some((owner_shard_id, owner_addr)) =
-            self.masters_por_cluster.get(&owner_cluster_id).cloned()
+            self.masters_por_cluster.get(&owner_cluster).cloned()
         {
             return Some((owner_shard_id, owner_addr));
         }
 
-        // 4) Si todavía no conocemos el master de esa región, no podemos rutearla
         println!(
-            "[Shard {}] MasterParaEmpresa: empresa {} pertenece a region_id={} pero no tengo GLOBAL_MASTER de esa región",
-            self.id, empresa_id, owner_cluster_id
+            "[Shard {}] MasterParaEmpresa: empresa {} pertenece a region={} pero no tengo GLOBAL_MASTER de esa región",
+            self.id, empresa_id, owner_cluster
         );
         None
     }

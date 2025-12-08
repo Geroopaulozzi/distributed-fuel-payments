@@ -1,7 +1,7 @@
 {
   "empresa_id": 1,
   "nombre": "Empresa Uno",
-  "region_id": 1,
+  "region_id": "NORTE",
   "limite_empresa": 10000,
   "tarjetas": [
     {

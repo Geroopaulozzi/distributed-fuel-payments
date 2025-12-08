@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use ypf_tcp::{spawn_listener, TcpClient, TcpLine};
 
-pub type RegionId = u64;
+pub type RegionId = String;
 
 // =================== Mensajes ====================
 #[derive(Message)]
@@ -74,15 +74,14 @@ impl Admin {
 
         let mut shards = HashMap::new();
 
-        // Ahora el JSON es: { "regiones": [1, 4] }
         for region_id in parsed.regiones {
             println!("[Admin] Registrando región {} sin líder inicial", region_id);
-            // addr = None, conn = None
             shards.insert(region_id, (None, None));
         }
 
         Ok(Self { shards })
     }
+
 
     fn spawn_terminal_reader(dest: Recipient<TcpLine>) {
         use tokio::io::{AsyncBufReadExt, BufReader};
@@ -114,7 +113,12 @@ impl Admin {
         host: String,
         line: String,
     ) {
+        // Podemos usar &shard_id para buscar en el HashMap
         let prev_conn = self.shards.get_mut(&shard_id).and_then(|(_, c)| c.take());
+
+        // Clones separados para cada closure
+        let shard_id_async = shard_id.clone();
+        let shard_id_map = shard_id; // el original se mueve acá
 
         ctx.spawn(
             async move {
@@ -134,7 +138,10 @@ impl Admin {
 
                 match client.send_line(&line).await {
                     Ok(resp) => {
-                        println!("[Admin] Respuesta desde shard {}: {}", shard_id, resp);
+                        println!(
+                            "[Admin] Respuesta desde shard {}: {}",
+                            shard_id_async, resp
+                        );
                         Some(client)
                     }
                     Err(e) => {
@@ -145,12 +152,13 @@ impl Admin {
             }
                 .into_actor(self)
                 .map(move |nuevo_conn, act, _| {
-                    if let Some((_, slot)) = act.shards.get_mut(&shard_id) {
+                    if let Some((_, slot)) = act.shards.get_mut(&shard_id_map) {
                         *slot = nuevo_conn;
                     }
                 }),
         );
     }
+
 
     pub fn registrar_empresa(
         &mut self,
@@ -163,7 +171,7 @@ impl Admin {
         let empresa: EmpresaJson = serde_json::from_str(&data)
             .map_err(|e| format!("JSON inválido: {}", e))?;
 
-        let region_id = empresa.region_id;
+        let region_id = empresa.region_id.clone();
 
         // La región debe existir en el Admin
         let (leader_addr_opt, _) = match self.shards.get(&region_id) {
@@ -176,7 +184,6 @@ impl Admin {
             }
         };
 
-        //  Debe haber líder para esa región
         if leader_addr_opt.is_none() {
             eprintln!(
                 "[Admin] No hay líder registrado para la región {}. No se puede registrar la empresa {} todavía.",
@@ -220,7 +227,7 @@ impl Admin {
             .shards
             .iter()
             .filter_map(|(id, (addr_opt, _))| {
-                addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+                addr_opt.as_ref().map(|addr| (id.clone(), addr.clone()))
             })
             .collect();
 
@@ -315,7 +322,7 @@ impl Handler<TcpLine> for Admin {
                     .shards
                     .iter()
                     .filter_map(|(id, (addr_opt, _))| {
-                        addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+                        addr_opt.as_ref().map(|addr| (id.clone(), addr.clone()))
                     })
                     .collect();
 
@@ -355,7 +362,7 @@ impl Handler<TcpLine> for Admin {
                     .shards
                     .iter()
                     .filter_map(|(id, (addr_opt, _))| {
-                        addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+                        addr_opt.as_ref().map(|addr| (id.clone(), addr.clone()))
                     })
                     .collect();
 
@@ -378,23 +385,15 @@ impl Handler<TcpLine> for Admin {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
 
                 if parts.len() < 2 {
-                    return Some(
-                        "ERR NUEVO_LIDER requiere <region_id> <addr>".to_string()
-                    );
+                    return Some("ERR NUEVO_LIDER requiere <region> <addr>".to_string());
                 }
 
-                let region_id: RegionId = match parts[0].parse() {
-                    Ok(v) => v,
-                    Err(_) => return Some("ERR invalid region_id".to_string()),
-                };
-
+                let region_id: RegionId = parts[0].to_string();
                 let addr = parts[1].to_string();
 
                 match self.shards.get_mut(&region_id) {
                     Some((host_opt, conn_opt)) => {
-                        let old = host_opt
-                            .as_deref()
-                            .unwrap_or("<sin líder>");
+                        let old = host_opt.as_deref().unwrap_or("<sin líder>");
                         println!(
                             "[Admin] Actualizando líder de región {}: {} -> {}",
                             region_id, old, addr
@@ -407,11 +406,9 @@ impl Handler<TcpLine> for Admin {
                             "[Admin] NUEVO_LIDER para región {} que no existía, insertando {}",
                             region_id, addr
                         );
-                        self.shards
-                            .insert(region_id, (Some(addr.clone()), None));
+                        self.shards.insert(region_id, (Some(addr.clone()), None));
                     }
                 }
-
 
                 Some("OK_NUEVO_LIDER_ADMIN".to_string())
             }

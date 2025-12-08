@@ -2,19 +2,19 @@ use actix::prelude::*;
 use serde::Deserialize;
 use std::fs;
 
-use ypf_shard::shard::{PeerInfo, Role, Shard, ShardId};
+use ypf_shard::shard::{PeerInfo, Role, Shard, ShardId, RegionName};
 
 #[derive(Deserialize, Clone)]
 struct ShardConfig {
     id: ShardId,
     addr: String,
     estaciones: Vec<String>,
-    cluster_id: u64,  
+    cluster_id: RegionName,  // "NORTE", "SUR", etc.
 }
 
 #[derive(Deserialize)]
 struct ClusterConfig {
-    admin_addr: String,     
+    admin_addr: String,
     shards: Vec<ShardConfig>,
 }
 
@@ -41,7 +41,8 @@ async fn main() {
         .find(|s| s.id == my_id)
         .unwrap_or_else(|| panic!("No hay entrada para id={my_id} en config"));
 
-    let my_cluster_id = my_info.cluster_id;
+    // Ojo: clone porque my_info es &ShardConfig
+    let my_cluster_id: RegionName = my_info.cluster_id.clone();
 
     // Peers de MI cluster (master + réplicas de mi región)
     let peers_grupo: Vec<PeerInfo> = config
@@ -54,10 +55,12 @@ async fn main() {
         })
         .collect();
 
+    // "Masters globales": shards de OTRAS regiones (otros clusters)
+    // Los usamos como destinos para GLOBAL_MASTER
     let masters_global: Vec<PeerInfo> = config
         .shards
         .iter()
-        .filter(|s| s.id == s.cluster_id)
+        .filter(|s| s.cluster_id != my_cluster_id)
         .map(|s| PeerInfo {
             id: s.id,
             addr: s.addr.clone(),
@@ -71,13 +74,13 @@ async fn main() {
 
     let _addr = Shard::new(
         my_id,
-        my_cluster_id,
+        my_cluster_id.clone(),         // RegionName = String
         Role::Replica,
         my_info.addr.clone(),
         peers_grupo,
         my_info.estaciones.clone(),
         masters_global,
-        Some(config.admin_addr.clone()), 
+        Some(config.admin_addr.clone()),
     )
         .start();
 
