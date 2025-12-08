@@ -2,8 +2,8 @@
   "role": "Master",
   "gastos": {
     "1": {
-      "1002": 0,
-      "1001": 0
+      "1001": 0,
+      "1002": 0
     }
   },
   "limites_empresas": {
@@ -12,5 +12,6 @@
   "limites_tarjetas": {
     "1001": 5000,
     "1002": 3000
-  }
+  },
+  "empresas_por_region": {}
 }

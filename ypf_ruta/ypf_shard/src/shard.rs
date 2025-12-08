@@ -42,6 +42,8 @@ struct ShardState {
     gastos: HashMap<EmpresaId, HashMap<TarjetaId, u64>>,
     limites_empresas: HashMap<EmpresaId, u64>,
     limites_tarjetas: HashMap<TarjetaId, u64>,
+    #[serde(default)]
+    empresas_por_region: HashMap<EmpresaId, u64>,
 }
 
 // impl ShardState {
@@ -185,7 +187,7 @@ pub struct Shard {
     recibio_ok: bool,
     last_heartbeat: Option<Instant>,
     cluster_conns: HashMap<String, TcpClient>,
-    empresas_por_shard: HashMap<EmpresaId, ShardId>,
+    empresas_por_region: HashMap<EmpresaId, u64>,
 }
 
 impl Shard {
@@ -215,7 +217,7 @@ impl Shard {
             recibio_ok: false,
             last_heartbeat: None,
             cluster_conns: HashMap::new(),
-            empresas_por_shard: HashMap::new(),
+            empresas_por_region: HashMap::new(),
         };
 
         shard.load_from_disk();
@@ -235,6 +237,7 @@ impl Shard {
             gastos: self.gastos.clone(),
             limites_empresas: self.limites_empresas.clone(),
             limites_tarjetas: self.limites_tarjetas.clone(),
+            empresas_por_region: self.empresas_por_region.clone(),
         }
     }
 
@@ -243,7 +246,9 @@ impl Shard {
         self.gastos = st.gastos;
         self.limites_empresas = st.limites_empresas;
         self.limites_tarjetas = st.limites_tarjetas;
+        self.empresas_por_region = st.empresas_por_region;
     }
+
 
     pub fn save_to_disk(&self) {
         let path = self.state_file();
@@ -1146,19 +1151,9 @@ impl Handler<RegistrarEmpresa> for Shard {
 
         let es_mi_region = msg.region_id == self.cluster_id;
 
-        // 1) Siempre: registrar en la tabla de dueños
-        //    - si la empresa es de "mi región", el dueño soy yo (self.id)
-        //    - si no, guardo el id que estás usando como referencia del dueño.
-        let owner_shard_id = if es_mi_region {
-            self.id
-        } else {
-            // por ahora dejamos region_id como "id lógico" del dueño;
-            // si después querés mapearlo a un ShardId real remoto, lo ajustamos.
-            msg.region_id as ShardId
-        };
-
-        self.empresas_por_shard
-            .insert(msg.empresa_id, owner_shard_id);
+        // 1) Siempre: registrar en la tabla empresa -> región dueña
+        self.empresas_por_region
+            .insert(msg.empresa_id, msg.region_id);
 
         // 2) Solo si esta empresa pertenece a MI región, guardo los límites y saldos
         if es_mi_region {
@@ -1184,7 +1179,7 @@ impl Handler<RegistrarEmpresa> for Shard {
             }
         } else {
             println!(
-                "[Shard {}] NO soy la región dueña de la empresa {} (region_id={}), guardo solo el mapping",
+                "[Shard {}] NO soy la región dueña de la empresa {} (dueña region_id={}), guardo solo empresa->región",
                 self.id, msg.empresa_id, msg.region_id
             );
         }
@@ -1192,6 +1187,7 @@ impl Handler<RegistrarEmpresa> for Shard {
         self.save_to_disk();
     }
 }
+
 
 
 
@@ -1295,16 +1291,29 @@ impl Handler<MasterParaEmpresa> for Shard {
     fn handle(&mut self, msg: MasterParaEmpresa, _ctx: &mut Context<Self>) -> Self::Result {
         let empresa_id = msg.empresa_id;
 
-        // 1) Miramos la tabla empresa -> shard dueño
-        let owner_id = self.empresas_por_shard.get(&empresa_id).copied()?;
+        // 1) Miramos la tabla empresa -> región dueña
+        let owner_cluster_id = self.empresas_por_region.get(&empresa_id).copied()?;
 
-        // 2) Buscamos la IP:puerto de ese shard
-        let owner_addr = self.shard_addr_by_id(owner_id)?;
+        // 2) Si la empresa pertenece a MI región, el dueño soy yo
+        if owner_cluster_id == self.cluster_id {
+            return Some((self.id, self.addr.clone()));
+        }
 
-        Some((owner_id, owner_addr))
+        // 3) Si la empresa pertenece a OTRA región, buscamos en masters_por_cluster
+        if let Some((owner_shard_id, owner_addr)) =
+            self.masters_por_cluster.get(&owner_cluster_id).cloned()
+        {
+            return Some((owner_shard_id, owner_addr));
+        }
+
+        // 4) Si todavía no conocemos el master de esa región, no podemos rutearla
+        println!(
+            "[Shard {}] MasterParaEmpresa: empresa {} pertenece a region_id={} pero no tengo GLOBAL_MASTER de esa región",
+            self.id, empresa_id, owner_cluster_id
+        );
+        None
     }
 }
-
 impl Handler<GlobalMasterMsg> for Shard {
     type Result = ();
 
