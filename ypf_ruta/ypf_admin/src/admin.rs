@@ -30,11 +30,18 @@ struct AdminJson {
 }
 
 #[derive(Serialize, Deserialize, Debug)]
-struct Tarjeta {
+struct TarjetaConfig {
+    limite_individual: u64,
+    saldo_local: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct TarjetaShard {
     tarjeta_id: u64,
     limite_individual: u64,
     saldo_local: u64,
 }
+
 
 #[derive(Deserialize)]
 struct EmpresaJson {
@@ -42,8 +49,7 @@ struct EmpresaJson {
     nombre: String,
     region_id: RegionId,
     limite_empresa: u64,
-    tarjetas: Vec<Tarjeta>,
-    estaciones: HashMap<String, String>,
+    tarjetas: Vec<TarjetaConfig>,
 }
 
 #[derive(Serialize)]
@@ -52,8 +58,7 @@ struct EmpresaParaShard {
     nombre: String,
     region_id: RegionId,
     limite_empresa: u64,
-    tarjetas: Vec<Tarjeta>,
-    estaciones: Vec<(u64, String)>,
+    tarjetas: Vec<TarjetaShard>,
 }
 
 // =================== Actor Admin ==================
@@ -134,12 +139,12 @@ impl Admin {
                     }
                 }
             }
-            .into_actor(self)
-            .map(move |nuevo_conn, act, _| {
-                if let Some((_, slot)) = act.shards.get_mut(&shard_id) {
-                    *slot = nuevo_conn;
-                }
-            }),
+                .into_actor(self)
+                .map(move |nuevo_conn, act, _| {
+                    if let Some((_, slot)) = act.shards.get_mut(&shard_id) {
+                        *slot = nuevo_conn;
+                    }
+                }),
         );
     }
 
@@ -156,34 +161,58 @@ impl Admin {
 
         let region_id = empresa.region_id;
 
-        let host = self
-            .shards
-            .get(&region_id)
-            .map(|(host, _)| host.clone())
-            .ok_or_else(|| format!("No hay shard configurado para región {}", region_id))?;
+        if !self.shards.contains_key(&region_id) {
+            return Err(format!(
+                "No hay shard configurado para región {}",
+                region_id
+            ));
+        }
+
+        // Generamos los IDs de las tarjetas a partir del empresa_id
+        let empresa_id = empresa.empresa_id;
+        let tarjetas_shard: Vec<TarjetaShard> = empresa
+            .tarjetas
+            .into_iter()
+            .enumerate()
+            .map(|(i, t_cfg)| {
+                // i arranca en 0 → +1
+                let tarjeta_id = empresa_id * 1000 + (i as u64 + 1);
+                TarjetaShard {
+                    tarjeta_id,
+                    limite_individual: t_cfg.limite_individual,
+                    saldo_local: t_cfg.saldo_local,
+                }
+            })
+            .collect();
 
         let empresa_shard = EmpresaParaShard {
-            empresa_id: empresa.empresa_id,
+            empresa_id,
             nombre: empresa.nombre,
-            region_id: empresa.region_id,
+            region_id,
             limite_empresa: empresa.limite_empresa,
-            tarjetas: empresa.tarjetas,
-            estaciones: empresa
-                .estaciones
-                .into_iter()
-                .filter_map(|(k, v)| k.parse::<u64>().ok().map(|id| (id, v)))
-                .collect(),
+            tarjetas: tarjetas_shard,
         };
 
         let line_to_send = serde_json::to_string(&empresa_shard)
             .map_err(|e| format!("Error serializando para shard: {}", e))?;
 
-        self.enviar_a_shard(ctx, region_id, host, line_to_send);
+        // Enviar a TODOS los shards masters configurados
+        let shard_ids_hosts: Vec<(RegionId, String)> = self
+            .shards
+            .iter()
+            .map(|(id, (host, _))| (*id, host.clone()))
+            .collect();
+
+        for (id, host) in shard_ids_hosts {
+            println!(
+                "[Admin] Enviando registro de empresa {} a shard región {} ({})",
+                empresa_shard.empresa_id, id, host
+            );
+            self.enviar_a_shard(ctx, id, host, line_to_send.clone());
+        }
 
         Ok("OK_REGISTRAR_EMPRESA".to_string())
     }
-
-
 }
 
 // ================= Actor impl ====================
