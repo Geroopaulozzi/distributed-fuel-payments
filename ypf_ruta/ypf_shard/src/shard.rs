@@ -251,6 +251,112 @@ impl Shard {
         self.empresas_por_region = st.empresas_por_region;
     }
 
+    fn replicar_update_gastos(
+        &mut self,
+        ctx: &mut Context<Self>,
+        empresa_id: EmpresaId,
+        tarjeta_id: TarjetaId,
+        monto: u64,
+    ) {
+        if self.leader_id != Some(self.id) {
+            return;
+        }
+
+        // Paso 1: clonar destinos
+        let destinos: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|p| p.id != self.id)
+            .map(|p| p.addr.clone())
+            .collect();
+
+        // Paso 2: enviar usando &mut self
+        for addr in destinos {
+            let linea = format!("UPDATE {} {} {}", empresa_id, tarjeta_id, monto);
+            self.enviar_a_peer(ctx, addr, linea);
+        }
+    }
+
+    fn replicar_limite_empresa(
+        &mut self,
+        ctx: &mut Context<Self>,
+        empresa_id: EmpresaId,
+        nuevo_limite: u64,
+    ) {
+        if self.leader_id != Some(self.id) {
+            return;
+        }
+
+        let destinos: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|p| p.id != self.id)
+            .map(|p| p.addr.clone())
+            .collect();
+
+        for addr in destinos {
+            let linea = format!("CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo_limite);
+            self.enviar_a_peer(ctx, addr, linea);
+        }
+    }
+
+    fn replicar_limite_tarjeta(
+        &mut self,
+        ctx: &mut Context<Self>,
+        tarjeta_id: TarjetaId,
+        nuevo_limite: u64,
+    ) {
+        if self.leader_id != Some(self.id) {
+            return;
+        }
+
+        let destinos: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|p| p.id != self.id)
+            .map(|p| p.addr.clone())
+            .collect();
+
+        for addr in destinos {
+            let linea = format!("CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo_limite);
+            self.enviar_a_peer(ctx, addr, linea);
+        }
+    }
+
+    fn replicar_registro_empresa(
+        &mut self,
+        ctx: &mut Context<Self>,
+        msg: &RegistrarEmpresa,
+    ) {
+        // Solo el líder replica
+        if self.leader_id != Some(self.id) {
+            return;
+        }
+
+        // Destinos = peers de este cluster (excepto yo)
+        let destinos: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|p| p.id != self.id)
+            .map(|p| p.addr.clone())
+            .collect();
+
+        // Serializamos el mismo JSON que manda el Admin
+        let linea = match serde_json::to_string(msg) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[Shard {}] Error serializando RegistrarEmpresa para replicar: {:?}", self.id, e);
+                return;
+            }
+        };
+
+        for addr in destinos {
+            // cada peer recibe exactamente el mismo JSON
+            self.enviar_a_peer(ctx, addr, linea.clone());
+        }
+    }
+
+
 
     pub fn save_to_disk(&self) {
         let path = self.state_file();
@@ -1032,25 +1138,6 @@ impl Handler<UpdateSpending> for Shard {
     type Result = MessageResult<UpdateSpending>;
 
     fn handle(&mut self, msg: UpdateSpending, _: &mut Context<Self>) -> Self::Result {
-        if let Role::Replica = self.role {
-            let empresa_total = self
-                .gastos
-                .get(&msg.empresa_id)
-                .map(|m| m.values().sum())
-                .unwrap_or(0);
-            let tarjeta_total = self
-                .gastos
-                .get(&msg.empresa_id)
-                .and_then(|m| m.get(&msg.tarjeta_id).copied())
-                .unwrap_or(0);
-
-            return MessageResult(RespuestaUpdate {
-                ok: true,
-                empresa_total,
-                tarjeta_total,
-            });
-        }
-
         let (empresa_total, tarjeta_total) =
             self.apply_update(&msg.empresa_id, &msg.tarjeta_id, msg.monto);
 
@@ -1096,28 +1183,32 @@ impl Handler<TcpLine> for Shard {
     }
 }
 
-impl Handler<ActualizarLimiteEmpresa> for Shard {
+impl Handler<ActualizarLimiteTarjeta> for Shard {
     type Result = ();
 
-    fn handle(&mut self, msg: ActualizarLimiteEmpresa, _: &mut Context<Self>) -> Self::Result {
-        self.limites_empresas
-            .insert(msg.empresa_id, msg.nuevo_limite);
-        println!(
-            "[Shard] Actualizado límite empresa {} = {}",
-            msg.empresa_id, msg.nuevo_limite
+    fn handle(&mut self, msg: ActualizarLimiteTarjeta, ctx: &mut Context<Self>) -> Self::Result {
+        self.limites_tarjetas.insert(msg.tarjeta_id, msg.nuevo_limite);
+
+        // LÍDER → replicar
+        self.replicar_limite_tarjeta(ctx, msg.tarjeta_id, msg.nuevo_limite);
+
+        println!("[Shard {}] Actualizado límite tarjeta {} = {}",
+                 self.id, msg.tarjeta_id, msg.nuevo_limite
         );
     }
 }
 
-impl Handler<ActualizarLimiteTarjeta> for Shard {
+impl Handler<ActualizarLimiteEmpresa> for Shard {
     type Result = ();
 
-    fn handle(&mut self, msg: ActualizarLimiteTarjeta, _: &mut Context<Self>) -> Self::Result {
-        self.limites_tarjetas
-            .insert(msg.tarjeta_id, msg.nuevo_limite);
-        println!(
-            "[Shard] Actualizado límite tarjeta {} = {}",
-            msg.tarjeta_id, msg.nuevo_limite
+    fn handle(&mut self, msg: ActualizarLimiteEmpresa, ctx: &mut Context<Self>) -> Self::Result {
+        self.limites_empresas.insert(msg.empresa_id, msg.nuevo_limite);
+
+        // LÍDER → replicar a réplicas
+        self.replicar_limite_empresa(ctx, msg.empresa_id, msg.nuevo_limite);
+
+        println!("[Shard {}] Actualizado límite empresa {} = {}",
+                 self.id, msg.empresa_id, msg.nuevo_limite
         );
     }
 }
@@ -1125,7 +1216,7 @@ impl Handler<ActualizarLimiteTarjeta> for Shard {
 impl Handler<ValidarVenta> for Shard {
     type Result = MessageResult<ValidarVenta>;
 
-    fn handle(&mut self, msg: ValidarVenta, _: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: ValidarVenta, ctx: &mut Context<Self>) -> Self::Result {
         // Obtener límites
         let limite_empresa = self
             .limites_empresas
@@ -1138,7 +1229,7 @@ impl Handler<ValidarVenta> for Shard {
             .copied()
             .unwrap_or(0);
 
-        // Obtener gastos actuales
+        // Gastos actuales
         let gasto_empresa = self
             .gastos
             .get(&msg.empresa_id)
@@ -1171,8 +1262,16 @@ impl Handler<ValidarVenta> for Shard {
             });
         }
 
-        // Si pasa validación, actualizar gastos
+        // Si pasa validación, actualizar gastos localmente
         self.apply_update(&msg.empresa_id, &msg.tarjeta_id, msg.monto);
+
+        // Replicar a réplicas si soy el líder
+        self.replicar_update_gastos(
+            ctx,
+            msg.empresa_id,
+            msg.tarjeta_id,
+            msg.monto,
+        );
 
         println!(
             "[Shard] Venta autorizada: empresa={} tarjeta={} monto={}",
@@ -1190,7 +1289,7 @@ impl Handler<ValidarVenta> for Shard {
 impl Handler<RegistrarEmpresa> for Shard {
     type Result = ();
 
-    fn handle(&mut self, msg: RegistrarEmpresa, _: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: RegistrarEmpresa, ctx: &mut Context<Self>) -> Self::Result {
         println!(
             "[Shard {}] RegistrarEmpresa: empresa_id={} region_id={} (mi cluster_id={})",
             self.id, msg.empresa_id, msg.region_id, self.cluster_id
@@ -1232,6 +1331,8 @@ impl Handler<RegistrarEmpresa> for Shard {
         }
 
         self.save_to_disk();
+
+        self.replicar_registro_empresa(ctx, &msg);
     }
 }
 
@@ -1421,7 +1522,7 @@ async fn enviar_linea_cluster(
     // 2) Enviar línea y leer respuesta (la ignoramos, pero sirve como keep-alive)
     match cli.send_line(&line).await {
         Ok(resp) => {
-            // println!("[Shard cluster] Enviado a {addr}: '{line}' (resp: {resp})");
+            println!("[Shard cluster] Enviado a {addr}: '{line}' (resp: {resp})");
             Some(cli)
         }
         Err(e) => {
