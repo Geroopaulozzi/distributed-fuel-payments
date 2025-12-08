@@ -2,5 +2,6 @@
   "role": "Replica",
   "gastos": {},
   "limites_empresas": {},
-  "limites_tarjetas": {}
+  "limites_tarjetas": {},
+  "empresas_por_region": {}
 }
