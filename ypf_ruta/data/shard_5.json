@@ -1,5 +1,5 @@
 {
-  "role": "Master",
+  "role": "Replica",
   "gastos": {},
   "limites_empresas": {},
   "limites_tarjetas": {},

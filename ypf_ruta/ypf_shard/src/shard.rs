@@ -264,7 +264,7 @@ impl Shard {
                 if let Err(e) = fs::write(&path, json) {
                     eprintln!("[Shard {}] Error guardando estado en {}: {:?}", self.id, path, e);
                 } else {
-                    println!("[Shard {}] Estado guardado en {}", self.id, path);
+                     // println!("[Shard {}] Estado guardado en {}", self.id, path);
                 }
             }
             Err(e) => eprintln!("[Shard {}] Error serializando estado: {:?}", self.id, e),
@@ -1417,7 +1417,7 @@ async fn enviar_linea_cluster(
     // 2) Enviar línea y leer respuesta (la ignoramos, pero sirve como keep-alive)
     match cli.send_line(&line).await {
         Ok(resp) => {
-            println!("[Shard cluster] Enviado a {addr}: '{line}' (resp: {resp})");
+            // println!("[Shard cluster] Enviado a {addr}: '{line}' (resp: {resp})");
             Some(cli)
         }
         Err(e) => {
