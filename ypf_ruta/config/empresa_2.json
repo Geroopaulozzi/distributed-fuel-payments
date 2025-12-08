@@ -1,0 +1,20 @@
+{
+  "empresa_id": 2,
+  "nombre": "Empresa Dos",
+  "region_id": 2,
+  "limite_empresa": 8000,
+  "tarjetas": [
+    {
+      "limite_individual": 4000,
+      "saldo_local": 0
+    },
+    {
+      "limite_individual": 2500,
+      "saldo_local": 0
+    },
+    {
+      "limite_individual": 1500,
+      "saldo_local": 0
+    }
+  ]
+}

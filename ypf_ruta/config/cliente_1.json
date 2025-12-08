@@ -1,0 +1,22 @@
+{
+  "cliente_id": 1,
+  "nombre": "Cliente Demo Cluster 1",
+  "estaciones": [
+    {
+      "estacion_id": 1,
+      "host": "127.0.0.1:4101"
+    },
+    {
+      "estacion_id": 2,
+      "host": "127.0.0.1:4102"
+    },
+    {
+      "estacion_id": 3,
+      "host": "127.0.0.1:4103"
+    },
+    {
+      "estacion_id": 4,
+      "host": "127.0.0.1:4104"
+    }
+  ]
+}
