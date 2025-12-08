@@ -11,6 +11,8 @@ use tokio::{
 use tokio::sync::Mutex;
 use ypf_tcp::{TcpClient, TcpLine};
 
+
+
 // ===============================
 //           Tipos
 // ===============================
@@ -143,8 +145,6 @@ pub struct RegistrarEmpresa {
     pub estaciones: Vec<(u64, String)>,
 }
 
-
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tarjeta {
     pub tarjeta_id: u64,
@@ -187,6 +187,7 @@ pub struct Shard {
     last_heartbeat: Option<Instant>,
     cluster_conns: HashMap<String, TcpClient>,
     empresas_por_shard: HashMap<EmpresaId, ShardId>,
+    pub admin_addr: Option<String>,
 }
 
 impl Shard {
@@ -198,6 +199,7 @@ impl Shard {
         peers: Vec<PeerInfo>,
         estaciones: Vec<String>,
         masters: Vec<PeerInfo>,
+        admin_addr: Option<String>,
     ) -> Self {
         let mut shard = Self {
             id,
@@ -217,6 +219,7 @@ impl Shard {
             last_heartbeat: None,
             cluster_conns: HashMap::new(),
             empresas_por_shard: HashMap::new(),
+            admin_addr,
         };
 
         shard.load_from_disk();
@@ -224,9 +227,6 @@ impl Shard {
     }
 
     fn state_file(&self) -> String {
-        // Si querés separar por cluster:
-        // format!("data/shard_{}_{}.json", self.cluster_id, self.id)
-
         format!("data/shard_{}.json", self.id)
     }
 
@@ -464,12 +464,29 @@ impl Shard {
                 }),
         );
     }
+    fn enviar_linea_a_destino(
+        &mut self,
+        ctx: &mut Context<Self>,
+        destino: String,
+        linea: String,
+    ) {
+        let cliente_existente = self.cluster_conns.remove(&destino);
+
+        ctx.spawn(
+            enviar_linea_cluster(cliente_existente, destino.clone(), linea)
+                .into_actor(self)
+                .map(move |nuevo_cli, act, _ctx| {
+                    if let Some(cli) = nuevo_cli {
+                        act.cluster_conns.insert(destino.clone(), cli);
+                    }
+                }),
+        );
+    }
 
     fn notificar_nuevo_lider(&mut self, ctx: &mut Context<Self>) {
         // Mensaje simple: NUEVO_LIDER <shard_id> <ip:puerto_lider>
         let linea = format!("NUEVO_LIDER {} {}", self.id, self.addr);
 
-        // Clonamos la lista para no pelear con el borrow de self
         let destinos = self.estaciones.clone();
 
         for estacion_addr in destinos {
@@ -484,6 +501,32 @@ impl Shard {
                             act.cluster_conns.insert(estacion_addr.clone(), cli);
                         }
                     }),
+            );
+        }
+        if let Some(ref admin_addr) = self.admin_addr {
+            let admin_dest = admin_addr.clone();
+            let linea_admin = format!("NUEVO_LIDER {} {}", self.cluster_id, self.addr);
+
+            println!(
+                "[Shard {}] Notificando NUEVO_LIDER al Admin ({})",
+                self.id, admin_dest
+            );
+
+            let cliente_existente = self.cluster_conns.remove(&admin_dest);
+
+            ctx.spawn(
+                enviar_linea_cluster(cliente_existente, admin_dest.clone(), linea_admin)
+                    .into_actor(self)
+                    .map(move |nuevo_cli, act, _ctx| {
+                        if let Some(cli) = nuevo_cli {
+                            act.cluster_conns.insert(admin_dest.clone(), cli);
+                        }
+                    }),
+            );
+        } else {
+            println!(
+                "[Shard {}] NUEVO_LIDER: sin admin_addr configurado, no notifico a Admin",
+                self.id
             );
         }
     }

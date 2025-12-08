@@ -9,11 +9,12 @@ struct ShardConfig {
     id: ShardId,
     addr: String,
     estaciones: Vec<String>,
-    cluster_id: u64,   // “nombre” del cluster (región)
+    cluster_id: u64,  
 }
 
 #[derive(Deserialize)]
 struct ClusterConfig {
+    admin_addr: String,     
     shards: Vec<ShardConfig>,
 }
 
@@ -53,7 +54,6 @@ async fn main() {
         })
         .collect();
 
-    // Masters globales “candidatos”: uno por cluster (id == cluster_id)
     let masters_global: Vec<PeerInfo> = config
         .shards
         .iter()
@@ -71,12 +71,13 @@ async fn main() {
 
     let _addr = Shard::new(
         my_id,
-        my_cluster_id,               
+        my_cluster_id,
         Role::Replica,
         my_info.addr.clone(),
         peers_grupo,
         my_info.estaciones.clone(),
         masters_global,
+        Some(config.admin_addr.clone()), 
     )
         .start();
 

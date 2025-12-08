@@ -18,15 +18,15 @@ pub struct RegistrarEmpresa {
 }
 
 // =================== JSON =========================
-#[derive(Deserialize)]
-struct ShardJson {
-    id: RegionId,
-    addr: String,
-}
+// #[derive(Deserialize)]
+// struct ShardJson {
+//     id: RegionId,
+//     addr: String,
+// }
 
 #[derive(Deserialize)]
 struct AdminJson {
-    shards: Vec<ShardJson>,
+    regiones: Vec<RegionId>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -63,7 +63,7 @@ struct EmpresaParaShard {
 
 // =================== Actor Admin ==================
 pub struct Admin {
-    pub shards: HashMap<RegionId, (String, Option<TcpClient>)>,
+    pub shards: HashMap<RegionId, (Option<String>, Option<TcpClient>)>,
 }
 
 impl Admin {
@@ -73,8 +73,12 @@ impl Admin {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         let mut shards = HashMap::new();
-        for s in parsed.shards {
-            shards.insert(s.id, (s.addr, None));
+
+        // Ahora el JSON es: { "regiones": [1, 4] }
+        for region_id in parsed.regiones {
+            println!("[Admin] Registrando región {} sin líder inicial", region_id);
+            // addr = None, conn = None
+            shards.insert(region_id, (None, None));
         }
 
         Ok(Self { shards })
@@ -161,9 +165,25 @@ impl Admin {
 
         let region_id = empresa.region_id;
 
-        if !self.shards.contains_key(&region_id) {
+        // La región debe existir en el Admin
+        let (leader_addr_opt, _) = match self.shards.get(&region_id) {
+            Some(tuple) => tuple,
+            None => {
+                return Err(format!(
+                    "ERR_REGION_DESCONOCIDA no hay región {} configurada en Admin",
+                    region_id
+                ));
+            }
+        };
+
+        //  Debe haber líder para esa región
+        if leader_addr_opt.is_none() {
+            eprintln!(
+                "[Admin] No hay líder registrado para la región {}. No se puede registrar la empresa {} todavía.",
+                region_id, empresa.empresa_id
+            );
             return Err(format!(
-                "No hay shard configurado para región {}",
+                "ERR_SIN_LIDER region {}: reintentar cuando haya líder",
                 region_id
             ));
         }
@@ -175,7 +195,6 @@ impl Admin {
             .into_iter()
             .enumerate()
             .map(|(i, t_cfg)| {
-                // i arranca en 0 → +1
                 let tarjeta_id = empresa_id * 1000 + (i as u64 + 1);
                 TarjetaShard {
                     tarjeta_id,
@@ -196,12 +215,22 @@ impl Admin {
         let line_to_send = serde_json::to_string(&empresa_shard)
             .map_err(|e| format!("Error serializando para shard: {}", e))?;
 
-        // Enviar a TODOS los shards masters configurados
+        // Enviar a TODOS los líderes conocidos (solo regiones con addr = Some)
         let shard_ids_hosts: Vec<(RegionId, String)> = self
             .shards
             .iter()
-            .map(|(id, (host, _))| (*id, host.clone()))
+            .filter_map(|(id, (addr_opt, _))| {
+                addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+            })
             .collect();
+
+        if shard_ids_hosts.is_empty() {
+            eprintln!(
+                "[Admin] No hay ningún líder registrado en ninguna región. No se puede registrar la empresa {}.",
+                empresa_id
+            );
+            return Err("ERR_SIN_LIDERES en ningún cluster".to_string());
+        }
 
         for (id, host) in shard_ids_hosts {
             println!(
@@ -214,7 +243,6 @@ impl Admin {
         Ok("OK_REGISTRAR_EMPRESA".to_string())
     }
 }
-
 // ================= Actor impl ====================
 impl Actor for Admin {
     type Context = Context<Self>;
@@ -240,14 +268,18 @@ impl Handler<TcpLine> for Admin {
         match line {
             "PRINT" => {
                 println!("[Admin] Estado de shards:");
-                for (id, (host, conn)) in &self.shards {
+                for (id, (host_opt, conn)) in &self.shards {
+                    let host_str = host_opt
+                        .as_deref()
+                        .unwrap_or("<sin líder registrado>");
                     println!(
-                        "  Shard {} → {} ({})",
+                        "  Región {} → {} ({})",
                         id,
-                        host,
+                        host_str,
                         if conn.is_some() { "Conectado" } else { "No conectado" }
                     );
                 }
+
                 Some("OK_PRINT".to_string())
             }
 
@@ -282,8 +314,16 @@ impl Handler<TcpLine> for Admin {
                 let shard_ids_hosts: Vec<(RegionId, String)> = self
                     .shards
                     .iter()
-                    .map(|(id, (host, _))| (*id, host.clone()))
+                    .filter_map(|(id, (addr_opt, _))| {
+                        addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+                    })
                     .collect();
+
+                if shard_ids_hosts.is_empty() {
+                    return Some(
+                        "ERR_SIN_LIDERES no hay líderes para CAMBIAR_LIMITE_EMPRESA".to_string()
+                    );
+                }
 
                 for (id, host) in shard_ids_hosts {
                     self.enviar_a_shard(ctx, id, host, line_to_send.clone());
@@ -314,14 +354,66 @@ impl Handler<TcpLine> for Admin {
                 let shard_ids_hosts: Vec<(RegionId, String)> = self
                     .shards
                     .iter()
-                    .map(|(id, (host, _))| (*id, host.clone()))
+                    .filter_map(|(id, (addr_opt, _))| {
+                        addr_opt.as_ref().map(|addr| (*id, addr.clone()))
+                    })
                     .collect();
+
+                if shard_ids_hosts.is_empty() {
+                    return Some(
+                        "ERR_SIN_LIDERES no hay líderes para CAMBIAR_LIMITE_TARJETA".to_string()
+                    );
+                }
 
                 for (id, host) in shard_ids_hosts {
                     self.enviar_a_shard(ctx, id, host, line_to_send.clone());
                 }
 
                 Some("OK_CAMBIO_TARJETA_ENVIADO".to_string())
+            }
+            _ if line.starts_with("NUEVO_LIDER ") => {
+                // Formato esperado:
+                // NUEVO_LIDER <region_id> <addr>
+                let rest = &line["NUEVO_LIDER ".len()..];
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+
+                if parts.len() < 2 {
+                    return Some(
+                        "ERR NUEVO_LIDER requiere <region_id> <addr>".to_string()
+                    );
+                }
+
+                let region_id: RegionId = match parts[0].parse() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid region_id".to_string()),
+                };
+
+                let addr = parts[1].to_string();
+
+                match self.shards.get_mut(&region_id) {
+                    Some((host_opt, conn_opt)) => {
+                        let old = host_opt
+                            .as_deref()
+                            .unwrap_or("<sin líder>");
+                        println!(
+                            "[Admin] Actualizando líder de región {}: {} -> {}",
+                            region_id, old, addr
+                        );
+                        *host_opt = Some(addr.clone());
+                        *conn_opt = None;
+                    }
+                    None => {
+                        println!(
+                            "[Admin] NUEVO_LIDER para región {} que no existía, insertando {}",
+                            region_id, addr
+                        );
+                        self.shards
+                            .insert(region_id, (Some(addr.clone()), None));
+                    }
+                }
+
+
+                Some("OK_NUEVO_LIDER_ADMIN".to_string())
             }
 
             _ => {
