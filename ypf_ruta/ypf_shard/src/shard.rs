@@ -750,6 +750,7 @@ impl Actor for Shard {
         ctx.run_interval(Duration::from_secs(15), |act, ctx| {
             if act.leader_id == Some(act.id) {
                 act.anunciar_master_global(ctx);
+                act.notificar_nuevo_lider(ctx);
             }
         });
         // Listener TCP
