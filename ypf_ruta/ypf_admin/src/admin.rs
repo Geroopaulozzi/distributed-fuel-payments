@@ -170,6 +170,36 @@ impl Admin {
         );
     }
 
+    pub fn consultar_saldo(
+        &mut self,
+        ctx: &mut Context<Self>,
+        comando: &str,
+        id: u64,
+    ) -> Option<String> {
+
+        let line_to_send = format!("{} {}", comando, id);
+
+        let shard_ids_hosts: Vec<(RegionId, String)> = self
+            .shards
+            .iter()
+            .filter_map(|(id, (addr_opt, _))| {
+                addr_opt.as_ref().map(|addr| (id.clone(), addr.clone()))
+            })
+            .collect();
+
+        if shard_ids_hosts.is_empty() {
+            return Some(format!(
+                "ERR_SIN_LIDERES no hay líderes para {}",
+                comando
+            ));
+        }
+
+        for (shard_id, host) in shard_ids_hosts {
+            self.enviar_a_shard(ctx, shard_id, host, line_to_send.clone());
+        }
+
+        Some(format!("OK_{}_ENVIADO", comando))
+    }
 
     pub fn registrar_empresa(
         &mut self,
@@ -552,6 +582,37 @@ impl Handler<TcpLine> for Admin {
 
                 Some("OK_CAMBIO_TARJETA_ENVIADO".to_string())
             }
+
+            _ if line.starts_with("CONSULTAR_SALDO_EMPRESA ") => {
+                let rest = line["CONSULTAR_SALDO_EMPRESA ".len()..].trim();
+
+                let empresa_id = match rest.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid empresa_id".to_string()),
+                };
+
+                return self.consultar_saldo(
+                    ctx,
+                    "CONSULTAR_SALDO_EMPRESA",
+                    empresa_id
+                );
+            }
+
+            _ if line.starts_with("CONSULTAR_SALDO_TARJETA ") => {
+                let rest = line["CONSULTAR_SALDO_TARJETA ".len()..].trim();
+
+                let tarjeta_id = match rest.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Some("ERR invalid tarjeta_id".to_string()),
+                };
+
+                return self.consultar_saldo(
+                    ctx,
+                    "CONSULTAR_SALDO_TARJETA",
+                    tarjeta_id
+                );
+            } 
+
             _ if line.starts_with("NUEVO_LIDER ") => {
                 // Formato esperado:
                 // NUEVO_LIDER <region_id> <addr>
