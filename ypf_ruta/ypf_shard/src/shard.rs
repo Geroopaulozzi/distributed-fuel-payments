@@ -86,6 +86,17 @@ pub struct RespuestaQuery {
 }
 
 #[derive(Message)]
+#[rtype(result = "RespuestaQueryTarjeta")]
+pub struct QueryTarjeta {
+    pub tarjeta_id: TarjetaId,
+}
+
+#[derive(Debug, Clone)]
+pub struct RespuestaQueryTarjeta {
+    pub saldo: u64,
+}
+
+#[derive(Message)]
 #[rtype(result = "()")]
 pub struct ActualizarLimiteEmpresa {
     pub empresa_id: EmpresaId,
@@ -1175,6 +1186,63 @@ impl Actor for Shard {
                                                 }
                                             }
                                         }
+
+                                        "CONSULTAR_SALDO_EMPRESA" if parts.len() >= 2 => {
+                                            match parts[1].parse::<EmpresaId>() {
+                                                Ok(emp_id) => {
+                                                    match addr_clone.send(QueryEmpresa { empresa_id: emp_id }).await {
+                                                        Ok(resp) => {
+                                                            let json_saldos =
+                                                                serde_json::to_string(&resp.saldos_tarjetas).unwrap_or("{}".into());
+
+                                                            let out = format!(
+                                                                "OK_SALDO_EMPRESA {} {} {}\n",
+                                                                emp_id,
+                                                                resp.empresa_total,
+                                                                json_saldos
+                                                            );
+
+                                                            let _ = write_half.write_all(out.as_bytes()).await;
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = write_half
+                                                                .write_all(format!("ERR shard_unreachable {}\n", e).as_bytes())
+                                                                .await;
+                                                        }
+                                                    }
+                                                }
+                                                Err(_) => {
+                                                    let _ = write_half
+                                                        .write_all(b"ERR invalid empresa_id for CONSULTAR_SALDO_EMPRESA\n")
+                                                        .await;
+                                                }
+                                            }
+                                        }
+
+                                        "CONSULTAR_SALDO_TARJETA" if parts.len() >= 2 => {
+                                            match parts[1].parse::<TarjetaId>() {
+                                                Ok(tar_id) => {
+                                                    match addr_clone.send(QueryTarjeta { tarjeta_id: tar_id }).await {
+                                                        Ok(resp) => {
+                                                            let out = format!("OK_SALDO_TARJETA {} {}\n", tar_id, resp.saldo);
+                                                            let _ = write_half.write_all(out.as_bytes()).await;
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = write_half
+                                                                .write_all(format!("ERR shard_unreachable {}\n", e).as_bytes())
+                                                                .await;
+                                                        }
+                                                    }
+                                                }
+                                                Err(_) => {
+                                                    let _ = write_half
+                                                        .write_all(b"ERR invalid tarjeta_id for CONSULTAR_SALDO_TARJETA\n")
+                                                        .await;
+                                                }
+                                            }
+                                        }
+
+
                                         "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
                                             match (
                                                 parts[1].parse::<u64>(),
@@ -1269,6 +1337,25 @@ impl Handler<QueryEmpresa> for Shard {
         })
     }
 }
+
+impl Handler<QueryTarjeta> for Shard {
+    type Result = MessageResult<QueryTarjeta>;
+
+    fn handle(&mut self, msg: QueryTarjeta, _: &mut Context<Self>) -> Self::Result {
+        let saldo = self
+            .gastos
+            .values()
+            .filter_map(|tarjetas| tarjetas.get(&msg.tarjeta_id))
+            .copied()
+            .next()              
+            .unwrap_or(0);        
+
+        MessageResult(RespuestaQueryTarjeta {
+            saldo,
+        })
+    }
+}
+
 
 impl Handler<TcpLine> for Shard {
     type Result = Option<String>;
