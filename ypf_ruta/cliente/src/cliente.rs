@@ -265,9 +265,9 @@ impl Handler<SendTcp> for Cliente {
                         }
 
                         if let Some(r) = resp {
-                            println!("[Cliente] Respuesta desde {}: {}", host_cloned, r);
+                            println!("[Cliente] Respuesta desde {host_cloned}: {r}");
                         } else {
-                            println!("[Cliente] Sin respuesta desde {}", host_cloned);
+                            println!("[Cliente] Sin respuesta desde {host_cloned}");
                         }
                     }),
             );
@@ -282,13 +282,13 @@ async fn enviar_linea(
 ) -> (Option<TcpClient>, Option<String>) {
     let mut cli = match cliente {
         Some(c) => c,
-        None => match TcpClient::connect(&host).await {
+                None => match TcpClient::connect(&host).await {
             Ok(c) => {
-                println!("[Cliente] Conectado a {}", host);
+                println!("[Cliente] Conectado a {host}");
                 c
             }
             Err(e) => {
-                eprintln!("[Cliente] Error conectando a {}: {}", host, e);
+                eprintln!("[Cliente] Error conectando a {host}: {e}");
                 return (None, None);
             }
         },
@@ -296,8 +296,8 @@ async fn enviar_linea(
 
     match cli.send_line(&line).await {
         Ok(resp) => (Some(cli), Some(resp)),
-        Err(e) => {
-            eprintln!("[Cliente] Error enviando a {}: {}", host, e);
+            Err(e) => {
+            eprintln!("[Cliente] Error enviando a {host}: {e}");
             (None, None)
         }
     }

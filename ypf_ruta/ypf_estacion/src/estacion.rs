@@ -508,11 +508,11 @@ async fn crear_o_reusar_cliente(
 
     match TcpClient::connect(&addr).await {
         Ok(c) => {
-            println!("[Estación] Conectada al shard líder {}", addr);
+            println!("[Estación] Conectada al shard líder {addr}");
             Ok(c)
         }
         Err(e) => {
-            eprintln!("[Estación] Error conectando al shard líder {}: {e}", addr);
+            eprintln!("[Estación] Error conectando al shard líder {addr}: {e}");
             Err(e)
         }
     }
@@ -536,34 +536,28 @@ async fn enviar_update_persistente(
                 return (Some(cliente), false);
             }
             let leader_addr = partes[1].to_string();
-            println!("[Estación] Redirigiendo a nuevo líder {}", leader_addr);
+            println!("[Estación] Redirigiendo a nuevo líder {leader_addr}");
 
             match TcpClient::connect(&leader_addr).await {
                 Ok(mut nuevo_cliente) => {
                     let resp2 = nuevo_cliente.send_line(&line).await;
                     match resp2 {
-                        Ok(r2) if r2.starts_with("OK ") => {
-                            println!("[Estación] Venta aceptada por líder {}: {r2}", leader_addr);
+                            Ok(r2) if r2.starts_with("OK ") => {
+                            println!("[Estación] Venta aceptada por líder {leader_addr}: {r2}");
                             (Some(nuevo_cliente), true)
                         }
                         Ok(r2) => {
-                            eprintln!(
-                                "[Estación] Respuesta inesperada de líder {}: {r2}",
-                                leader_addr
-                            );
+                            eprintln!("[Estación] Respuesta inesperada de líder {leader_addr}: {r2}");
                             (Some(nuevo_cliente), false)
                         }
                         Err(e2) => {
-                            eprintln!("[Estación] Error enviando a líder {}: {e2}", leader_addr);
+                            eprintln!("[Estación] Error enviando a líder {leader_addr}: {e2}");
                             (None, false)
                         }
                     }
                 }
-                Err(e) => {
-                    eprintln!(
-                        "[Estación] Error conectando a nuevo líder {}: {e}",
-                        leader_addr
-                    );
+                    Err(e) => {
+                    eprintln!("[Estación] Error conectando a nuevo líder {leader_addr}: {e}");
                     (None, false)
                 }
             }

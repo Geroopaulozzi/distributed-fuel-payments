@@ -80,7 +80,7 @@ impl Admin {
         let mut shards = HashMap::new();
 
         for region_id in parsed.regiones {
-            println!("[Admin] Registrando región {} sin líder inicial", region_id);
+            println!("[Admin] Registrando región {region_id} sin líder inicial");
             shards.insert(region_id, (None, None));
         }
 
@@ -131,11 +131,11 @@ impl Admin {
                     Some(c) => c,
                     None => match TcpClient::connect(&host).await {
                         Ok(c) => {
-                            println!("[Admin] Conectado a {}", host);
+                            println!("[Admin] Conectado a {host}");
                             c
                         }
                         Err(e) => {
-                            eprintln!("[Admin] Error conectando a {}: {}", host, e);
+                            eprintln!("[Admin] Error conectando a {host}: {e}");
                             return None;
                         }
                     },
@@ -143,14 +143,11 @@ impl Admin {
 
                 match client.send_line(&line).await {
                     Ok(resp) => {
-                        println!(
-                            "[Admin] Respuesta desde shard {}: {}",
-                            shard_id_async, resp
-                        );
+                        println!("[Admin] Respuesta desde shard {shard_id_async}: {resp}");
                         Some(client)
                     }
                     Err(e) => {
-                        eprintln!("[Admin] Error enviando a {}: {}", host, e);
+                        eprintln!("[Admin] Error enviando a {host}: {e}");
                         None
                     }
                 }
@@ -171,7 +168,7 @@ impl Admin {
         id: u64,
     ) -> Option<String> {
 
-        let line_to_send = format!("{} {}", comando, id);
+        let line_to_send = format!("{comando} {id}");
 
         let shard_ids_hosts: Vec<(RegionId, String)> = self
             .shards
@@ -182,17 +179,14 @@ impl Admin {
             .collect();
 
         if shard_ids_hosts.is_empty() {
-            return Some(format!(
-                "ERR_SIN_LIDERES no hay líderes para {}",
-                comando
-            ));
+            return Some(format!("ERR_SIN_LIDERES no hay líderes para {comando}"));
         }
 
         for (shard_id, host) in shard_ids_hosts {
             self.enviar_a_shard(ctx, shard_id, host, line_to_send.clone());
         }
 
-        Some(format!("OK_{}_ENVIADO", comando))
+        Some(format!("OK_{comando}_ENVIADO"))
     }
 
     pub fn registrar_empresa(
@@ -201,10 +195,10 @@ impl Admin {
         path_json: &str,
     ) -> Result<String, String> {
         let data = fs::read_to_string(path_json)
-            .map_err(|e| format!("Error leyendo {}: {}", path_json, e))?;
+            .map_err(|e| format!("Error leyendo {path_json}: {e}"))?;
 
         let empresa: EmpresaJson = serde_json::from_str(&data)
-            .map_err(|e| format!("JSON inválido: {}", e))?;
+            .map_err(|e| format!("JSON inválido: {e}"))?;
 
         let region_id = empresa.region_id.clone();
 
@@ -272,21 +266,18 @@ impl Admin {
         }
 
         // ===== FASE 1: PREPARE (asíncrono) =====
-        println!(
-            "[Admin] Iniciando 2PC para empresa {} - FASE PREPARE",
-            empresa_id
-        );
+        println!("[Admin] Iniciando 2PC para empresa {empresa_id} - FASE PREPARE");
 
         let prepare_json = serde_json::to_string(&empresa_preparada)
-            .map_err(|e| format!("Error serializando para PREPARE: {}", e))?;
+            .map_err(|e| format!("Error serializando para PREPARE: {e}"))?;
         
-        let prepare_line = format!("PREPARE_EMPRESA {}", prepare_json);
+        let prepare_line = format!("PREPARE_EMPRESA {prepare_json}");
 
         // Lanzar el 2PC de forma asíncrona
         self.ejecutar_2pc_async(ctx, empresa_id, shard_ids_hosts, prepare_line);
 
         // Retornar inmediatamente (el 2PC continúa en background)
-        Ok(format!("OK_INICIANDO_2PC_EMPRESA_{}", empresa_id))
+        Ok(format!("OK_INICIANDO_2PC_EMPRESA_{empresa_id}"))
     }
 
     fn ejecutar_2pc_async(
@@ -307,10 +298,7 @@ impl Admin {
             let tx_clone = tx.clone();
             let prepare_line_clone = prepare_line.clone();
             
-            println!(
-                "[Admin] Enviando PREPARE a shard región {} ({})",
-                region_id, host
-            );
+            println!("[Admin] Enviando PREPARE a shard región {region_id} ({host})");
 
             tokio::spawn(async move {
                 match TcpClient::connect(&host).await {
@@ -319,13 +307,13 @@ impl Admin {
                             TokioDuration::from_secs(5),
                             client.send_line(&prepare_line_clone)
                         ).await {
-                            Ok(Ok(resp)) => {
+                                    Ok(Ok(resp)) => {
                                 let _ = tx_clone.send((region_id, Ok(resp)));
                             }
                             Ok(Err(e)) => {
                                 let _ = tx_clone.send((
                                     region_id,
-                                    Err(format!("Error enviando: {}", e))
+                                    Err(format!("Error enviando: {e}"))
                                 ));
                             }
                             Err(_) => {
@@ -339,7 +327,7 @@ impl Admin {
                     Err(e) => {
                         let _ = tx_clone.send((
                             region_id,
-                            Err(format!("Error conectando: {}", e))
+                            Err(format!("Error conectando: {e}"))
                         ));
                     }
                 }
@@ -361,19 +349,13 @@ impl Admin {
                         match resultado {
                             Ok(resp) => {
                                 if resp.starts_with("PREPARED") {
-                                    println!(
-                                        "[Admin] ✓ Shard región {} respondió: {}",
-                                        region_id, resp
-                                    );
+                                    println!("[Admin] ✓ Shard región {region_id} respondió: {resp}");
                                 } else {
-                                    errores.push(format!(
-                                        "Shard {} respondió con error: {}",
-                                        region_id, resp
-                                    ));
+                                    errores.push(format!("Shard {region_id} respondió con error: {resp}"));
                                 }
                             }
                             Err(e) => {
-                                errores.push(format!("Shard {}: {}", region_id, e));
+                                errores.push(format!("Shard {region_id}: {e}"));
                             }
                         }
                         
@@ -407,42 +389,30 @@ impl Admin {
             }
             .into_actor(self)
             .map(|(commit, shards, empresa_id), act, ctx| {
-                if commit {
+                    if commit {
                     // ===== FASE 2: COMMIT =====
-                    println!(
-                        "[Admin] ✓ Todos los shards respondieron PREPARED - enviando COMMIT para empresa {}",
-                        empresa_id
-                    );
+                    println!("[Admin] ✓ Todos los shards respondieron PREPARED - enviando COMMIT para empresa {empresa_id}");
 
-                    let commit_line = format!("COMMIT_EMPRESA {}", empresa_id);
+                    let commit_line = format!("COMMIT_EMPRESA {empresa_id}");
                     
                     for (id, host) in shards {
-                        println!(
-                            "[Admin] Enviando COMMIT a shard región {} ({})",
-                            id, host
-                        );
+                        println!("[Admin] Enviando COMMIT a shard región {id} ({host})");
                         act.enviar_a_shard(ctx, id, host, commit_line.clone());
                     }
-                    
-                    println!("[Admin] ✓ 2PC COMPLETADO exitosamente para empresa {}", empresa_id);
+
+                    println!("[Admin] ✓ 2PC COMPLETADO exitosamente para empresa {empresa_id}");
                 } else {
                     // ===== FASE 2: ABORT =====
-                    println!(
-                        "[Admin] ✗ Fallo en PREPARE - enviando ABORT para empresa {}",
-                        empresa_id
-                    );
+                    println!("[Admin] ✗ Fallo en PREPARE - enviando ABORT para empresa {empresa_id}");
 
-                    let abort_line = format!("ABORT_EMPRESA {}", empresa_id);
+                    let abort_line = format!("ABORT_EMPRESA {empresa_id}");
                     
                     for (id, host) in shards {
-                        println!(
-                            "[Admin] Enviando ABORT a shard región {} ({})",
-                            id, host
-                        );
+                        println!("[Admin] Enviando ABORT a shard región {id} ({host})");
                         act.enviar_a_shard(ctx, id, host, abort_line.clone());
                     }
                     
-                    println!("[Admin] ✗ 2PC ABORTADO para empresa {}", empresa_id);
+                    println!("[Admin] ✗ 2PC ABORTADO para empresa {empresa_id}");
                 }
             })
         );
