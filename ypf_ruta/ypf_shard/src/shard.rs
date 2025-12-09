@@ -606,24 +606,6 @@ impl Shard {
                 }),
         );
     }
-    fn enviar_linea_a_destino(
-        &mut self,
-        ctx: &mut Context<Self>,
-        destino: String,
-        linea: String,
-    ) {
-        let cliente_existente = self.cluster_conns.remove(&destino);
-
-        ctx.spawn(
-            enviar_linea_cluster(cliente_existente, destino.clone(), linea)
-                .into_actor(self)
-                .map(move |nuevo_cli, act, _ctx| {
-                    if let Some(cli) = nuevo_cli {
-                        act.cluster_conns.insert(destino.clone(), cli);
-                    }
-                }),
-        );
-    }
 
     fn notificar_nuevo_lider(&mut self, ctx: &mut Context<Self>) {
         // Mensaje simple: NUEVO_LIDER <shard_id> <ip:puerto_lider>
@@ -673,41 +655,6 @@ impl Shard {
         }
     }
 
-    fn shard_ids(&self) -> Vec<ShardId> {
-        let mut ids: Vec<ShardId> = self.masters.iter().map(|p| p.id).collect();
-
-        if self.role == Role::Master && !ids.contains(&self.id) {
-            ids.push(self.id);
-        }
-
-        ids.sort_unstable();
-        ids.dedup();
-        ids
-    }
-
-
-
-    fn shard_addr_by_id(&self, shard_id: ShardId) -> Option<String> {
-        if shard_id == self.id && self.role == Role::Master {
-            return Some(self.addr.clone());
-        }
-
-        // Si no, lo busco en la lista de masters
-        self.masters
-            .iter()
-            .find(|p| p.id == shard_id)
-            .map(|p| p.addr.clone())
-    }
-
-
-    fn shard_duenio_de_empresa(&self, empresa_id: EmpresaId) -> Option<ShardId> {
-        let shards = self.shard_ids();
-        if shards.is_empty() {
-            return None;
-        }
-        let idx = (empresa_id as usize) % shards.len();
-        Some(shards[idx])
-    }
     fn anunciar_master_global(&mut self, ctx: &mut Context<Self>) {
         // GLOBAL_MASTER <cluster_id> <master_id> <addr>
         let linea = format!("GLOBAL_MASTER {} {} {}", self.cluster_id, self.id, self.addr);
@@ -747,7 +694,7 @@ impl Actor for Shard {
         ctx.run_interval(Duration::from_secs(2), |act, ctx| {
             act.chequear_timeout_lider(ctx);
         });
-        ctx.run_interval(Duration::from_secs(15), |act, ctx| {
+        ctx.run_interval(Duration::from_secs(45), |act, ctx| {
             if act.leader_id == Some(act.id) {
                 act.anunciar_master_global(ctx);
                 act.notificar_nuevo_lider(ctx);
