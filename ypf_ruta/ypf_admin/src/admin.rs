@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use ypf_tcp::{spawn_listener, TcpClient, TcpLine};
+use tokio::time::{timeout, Duration as TokioDuration};
 
 pub type RegionId = String;
 
@@ -54,6 +55,16 @@ struct EmpresaJson {
 
 #[derive(Serialize)]
 struct EmpresaParaShard {
+    empresa_id: u64,
+    nombre: String,
+    region_id: RegionId,
+    limite_empresa: u64,
+    tarjetas: Vec<TarjetaShard>,
+}
+
+// Agregar esta estructura después de EmpresaParaShard
+#[derive(Serialize, Clone)]
+struct PrepareEmpresa {
     empresa_id: u64,
     nombre: String,
     region_id: RegionId,
@@ -211,7 +222,7 @@ impl Admin {
             })
             .collect();
 
-        let empresa_shard = EmpresaParaShard {
+        let empresa_preparada = PrepareEmpresa {
             empresa_id,
             nombre: empresa.nombre,
             region_id,
@@ -219,10 +230,7 @@ impl Admin {
             tarjetas: tarjetas_shard,
         };
 
-        let line_to_send = serde_json::to_string(&empresa_shard)
-            .map_err(|e| format!("Error serializando para shard: {}", e))?;
-
-        // Enviar a TODOS los líderes conocidos (solo regiones con addr = Some)
+        // Obtener todos los líderes conocidos
         let shard_ids_hosts: Vec<(RegionId, String)> = self
             .shards
             .iter()
@@ -239,15 +247,181 @@ impl Admin {
             return Err("ERR_SIN_LIDERES en ningún cluster".to_string());
         }
 
-        for (id, host) in shard_ids_hosts {
-            println!(
-                "[Admin] Enviando registro de empresa {} a shard región {} ({})",
-                empresa_shard.empresa_id, id, host
-            );
-            self.enviar_a_shard(ctx, id, host, line_to_send.clone());
-        }
+        // ===== FASE 1: PREPARE (asíncrono) =====
+        println!(
+            "[Admin] Iniciando 2PC para empresa {} - FASE PREPARE",
+            empresa_id
+        );
 
-        Ok("OK_REGISTRAR_EMPRESA".to_string())
+        let prepare_json = serde_json::to_string(&empresa_preparada)
+            .map_err(|e| format!("Error serializando para PREPARE: {}", e))?;
+        
+        let prepare_line = format!("PREPARE_EMPRESA {}", prepare_json);
+
+        // Lanzar el 2PC de forma asíncrona
+        self.ejecutar_2pc_async(ctx, empresa_id, shard_ids_hosts, prepare_line);
+
+        // Retornar inmediatamente (el 2PC continúa en background)
+        Ok(format!("OK_INICIANDO_2PC_EMPRESA_{}", empresa_id))
+    }
+
+    fn ejecutar_2pc_async(
+        &mut self,
+        ctx: &mut Context<Self>,
+        empresa_id: u64,
+        shards: Vec<(RegionId, String)>,
+        prepare_line: String,
+    ) {
+        use tokio::sync::mpsc;
+        
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let total_shards = shards.len();
+        let shards_clone = shards.clone();
+        
+        // Enviar PREPARE a todos los shards
+        for (region_id, host) in shards {
+            let tx_clone = tx.clone();
+            let prepare_line_clone = prepare_line.clone();
+            
+            println!(
+                "[Admin] Enviando PREPARE a shard región {} ({})",
+                region_id, host
+            );
+
+            tokio::spawn(async move {
+                match TcpClient::connect(&host).await {
+                    Ok(mut client) => {
+                        match timeout(
+                            TokioDuration::from_secs(5),
+                            client.send_line(&prepare_line_clone)
+                        ).await {
+                            Ok(Ok(resp)) => {
+                                let _ = tx_clone.send((region_id, Ok(resp)));
+                            }
+                            Ok(Err(e)) => {
+                                let _ = tx_clone.send((
+                                    region_id,
+                                    Err(format!("Error enviando: {}", e))
+                                ));
+                            }
+                            Err(_) => {
+                                let _ = tx_clone.send((
+                                    region_id,
+                                    Err("Timeout en PREPARE".to_string())
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx_clone.send((
+                            region_id,
+                            Err(format!("Error conectando: {}", e))
+                        ));
+                    }
+                }
+            });
+        }
+        
+        drop(tx);
+        
+        // Esperar respuestas y decidir COMMIT o ABORT
+        ctx.spawn(
+            async move {
+                let mut respuestas = 0;
+                let mut errores = Vec::new();
+                
+                let resultado = timeout(TokioDuration::from_secs(6), async {
+                    while let Some((region_id, resultado)) = rx.recv().await {
+                        respuestas += 1;
+                        
+                        match resultado {
+                            Ok(resp) => {
+                                if resp.starts_with("PREPARED") {
+                                    println!(
+                                        "[Admin] ✓ Shard región {} respondió: {}",
+                                        region_id, resp
+                                    );
+                                } else {
+                                    errores.push(format!(
+                                        "Shard {} respondió con error: {}",
+                                        region_id, resp
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                errores.push(format!("Shard {}: {}", region_id, e));
+                            }
+                        }
+                        
+                        if respuestas >= total_shards {
+                            break;
+                        }
+                    }
+                    
+                    (errores.is_empty(), errores)
+                }).await;
+                
+                match resultado {
+                    Ok((true, _)) => {
+                        // COMMIT
+                        (true, shards_clone, empresa_id)
+                    }
+                    Ok((false, errores)) => {
+                        // ABORT
+                        eprintln!("[Admin] Errores en PREPARE: {}", errores.join(", "));
+                        (false, shards_clone, empresa_id)
+                    }
+                    Err(_) => {
+                        // TIMEOUT -> ABORT
+                        eprintln!(
+                            "[Admin] Timeout esperando PREPARE (recibidas {}/{})",
+                            respuestas, total_shards
+                        );
+                        (false, shards_clone, empresa_id)
+                    }
+                }
+            }
+            .into_actor(self)
+            .map(|(commit, shards, empresa_id), act, ctx| {
+                if commit {
+                    // ===== FASE 2: COMMIT =====
+                    println!(
+                        "[Admin] ✓ Todos los shards respondieron PREPARED - enviando COMMIT para empresa {}",
+                        empresa_id
+                    );
+
+                    let commit_line = format!("COMMIT_EMPRESA {}", empresa_id);
+                    
+                    for (id, host) in shards {
+                        println!(
+                            "[Admin] Enviando COMMIT a shard región {} ({})",
+                            id, host
+                        );
+                        act.enviar_a_shard(ctx, id, host, commit_line.clone());
+                    }
+                    
+                    println!("[Admin] ✓ 2PC COMPLETADO exitosamente para empresa {}", empresa_id);
+                } else {
+                    // ===== FASE 2: ABORT =====
+                    println!(
+                        "[Admin] ✗ Fallo en PREPARE - enviando ABORT para empresa {}",
+                        empresa_id
+                    );
+
+                    let abort_line = format!("ABORT_EMPRESA {}", empresa_id);
+                    
+                    for (id, host) in shards {
+                        println!(
+                            "[Admin] Enviando ABORT a shard región {} ({})",
+                            id, host
+                        );
+                        act.enviar_a_shard(ctx, id, host, abort_line.clone());
+                    }
+                    
+                    println!("[Admin] ✗ 2PC ABORTADO para empresa {}", empresa_id);
+                }
+            })
+        );
     }
 }
 // ================= Actor impl ====================
