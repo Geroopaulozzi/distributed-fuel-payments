@@ -155,6 +155,15 @@ pub struct Tarjeta {
     pub saldo_local: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PrepareEmpresa {
+    pub empresa_id: u64,
+    pub nombre: String,
+    pub region_id: RegionName,
+    pub limite_empresa: u64,
+    pub tarjetas: Vec<Tarjeta>,
+}
+
 
 #[derive(Message)]
 #[rtype(result = "Option<(ShardId, String)>")]
@@ -168,6 +177,25 @@ pub struct GlobalMasterMsg {
     pub master_id: ShardId,
     pub master_addr: String,
 }
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct PrepareEmpresaMsg {
+    pub empresa: PrepareEmpresa,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct CommitEmpresaMsg {
+    pub empresa_id: EmpresaId,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct AbortEmpresaMsg {
+    pub empresa_id: EmpresaId,
+}
+
 // ===============================
 //             SHARD
 // ===============================
@@ -191,6 +219,7 @@ pub struct Shard {
     cluster_conns: HashMap<String, TcpClient>,
     empresas_por_region: HashMap<EmpresaId, RegionName>,
     pub admin_addr: Option<String>,
+    empresas_preparadas: HashMap<EmpresaId, PrepareEmpresa>,
 }
 
 impl Shard {
@@ -223,6 +252,7 @@ impl Shard {
             cluster_conns: HashMap::new(),
             empresas_por_region: HashMap::new(),
             admin_addr,
+            empresas_preparadas: HashMap::new(),
         };
 
         shard.load_from_disk();
@@ -1072,6 +1102,78 @@ impl Actor for Shard {
                                                 }
                                             }
                                         }
+                                        "PREPARE_EMPRESA" if parts.len() >= 2 => {
+                                            // El JSON viene después de "PREPARE_EMPRESA "
+                                            let json_str = &cmd["PREPARE_EMPRESA ".len()..];
+                                            
+                                            match serde_json::from_str::<PrepareEmpresa>(json_str) {
+                                                Ok(empresa) => {
+                                                    let empresa_id = empresa.empresa_id;
+                                                    
+                                                    println!(
+                                                        "[Shard {}] PREPARE_EMPRESA recibido: empresa_id={} region={}",
+                                                        my_id_clone, empresa_id, empresa.region_id
+                                                    );
+                                                    
+                                                    // Guardar en memoria temporal (NO persistir todavía)
+                                                    addr_clone.do_send(PrepareEmpresaMsg { empresa });
+                                                    
+                                                    let _ = write_half
+                                                        .write_all(b"PREPARED\n")
+                                                        .await;
+                                                }
+                                                Err(e) => {
+                                                    eprintln!("[Shard] Error parseando PREPARE_EMPRESA: {}", e);
+                                                    let _ = write_half
+                                                        .write_all(format!("PREPARE_FAILED {}\n", e).as_bytes())
+                                                        .await;
+                                                }
+                                            }
+                                        }
+
+                                        "COMMIT_EMPRESA" if parts.len() >= 2 => {
+                                            match parts[1].parse::<u64>() {
+                                                Ok(empresa_id) => {
+                                                    println!(
+                                                        "[Shard {}] COMMIT_EMPRESA recibido: empresa_id={}",
+                                                        my_id_clone, empresa_id
+                                                    );
+                                                    
+                                                    addr_clone.do_send(CommitEmpresaMsg { empresa_id });
+                                                    
+                                                    let _ = write_half
+                                                        .write_all(b"COMMITTED\n")
+                                                        .await;
+                                                }
+                                                Err(_) => {
+                                                    let _ = write_half
+                                                        .write_all(b"ERR invalid empresa_id for COMMIT_EMPRESA\n")
+                                                        .await;
+                                                }
+                                            }
+                                        }
+
+                                        "ABORT_EMPRESA" if parts.len() >= 2 => {
+                                            match parts[1].parse::<u64>() {
+                                                Ok(empresa_id) => {
+                                                    println!(
+                                                        "[Shard {}] ABORT_EMPRESA recibido: empresa_id={}",
+                                                        my_id_clone, empresa_id
+                                                    );
+                                                    
+                                                    addr_clone.do_send(AbortEmpresaMsg { empresa_id });
+                                                    
+                                                    let _ = write_half
+                                                        .write_all(b"ABORTED\n")
+                                                        .await;
+                                                }
+                                                Err(_) => {
+                                                    let _ = write_half
+                                                        .write_all(b"ERR invalid empresa_id for ABORT_EMPRESA\n")
+                                                        .await;
+                                                }
+                                            }
+                                        }
                                         "CAMBIAR_LIMITE_TARJETA" if parts.len() >= 3 => {
                                             match (
                                                 parts[1].parse::<u64>(),
@@ -1497,6 +1599,108 @@ impl Handler<GlobalMasterMsg> for Shard {
         }
     }
 }
+
+impl Handler<PrepareEmpresaMsg> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: PrepareEmpresaMsg, _ctx: &mut Context<Self>) -> Self::Result {
+        let empresa = msg.empresa;
+        let empresa_id = empresa.empresa_id;
+        
+        println!(
+            "[Shard {}] Guardando empresa {} en estado PREPARADO (en memoria)",
+            self.id, empresa_id
+        );
+        
+        // Guardar en memoria temporal, NO persistir todavía
+        self.empresas_preparadas.insert(empresa_id, empresa);
+    }
+}
+
+impl Handler<CommitEmpresaMsg> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: CommitEmpresaMsg, _ctx: &mut Context<Self>) -> Self::Result {
+        let empresa_id = msg.empresa_id;
+        
+        if let Some(empresa) = self.empresas_preparadas.remove(&empresa_id) {
+            println!(
+                "[Shard {}] COMMIT empresa {}: region_id={} (mi cluster_id={})",
+                self.id, empresa.empresa_id, empresa.region_id, self.cluster_id
+            );
+            
+            let es_mi_region = empresa.region_id == self.cluster_id;
+            
+            // Registrar en la tabla empresa -> región dueña
+            self.empresas_por_region
+                .insert(empresa.empresa_id, empresa.region_id.clone());
+            
+            // Solo si esta empresa pertenece a MI región, guardo los límites y saldos
+            if es_mi_region {
+                println!(
+                    "[Shard {}] Soy dueño regional de la empresa {}, guardo límites y saldos",
+                    self.id, empresa.empresa_id
+                );
+                
+                self.limites_empresas
+                    .insert(empresa.empresa_id, empresa.limite_empresa);
+                
+                let empresa_gastos = self
+                    .gastos
+                    .entry(empresa.empresa_id)
+                    .or_insert_with(HashMap::new);
+                
+                for t in &empresa.tarjetas {
+                    self.limites_tarjetas
+                        .insert(t.tarjeta_id, t.limite_individual);
+                    empresa_gastos
+                        .entry(t.tarjeta_id)
+                        .or_insert(t.saldo_local);
+                }
+            } else {
+                println!(
+                    "[Shard {}] NO soy la región dueña de la empresa {} (dueña region_id={}), guardo solo empresa->región",
+                    self.id, empresa.empresa_id, empresa.region_id
+                );
+            }
+            
+            // AHORA SÍ persistir a disco
+            self.save_to_disk();
+            
+            println!(
+                "[Shard {}] Empresa {} COMMITTED y persistida",
+                self.id, empresa_id
+            );
+        } else {
+            eprintln!(
+                "[Shard {}] COMMIT empresa {} pero no estaba en estado PREPARADO",
+                self.id, empresa_id
+            );
+        }
+    }
+}
+
+impl Handler<AbortEmpresaMsg> for Shard {
+    type Result = ();
+
+    fn handle(&mut self, msg: AbortEmpresaMsg, _ctx: &mut Context<Self>) -> Self::Result {
+        let empresa_id = msg.empresa_id;
+        
+        if let Some(_empresa) = self.empresas_preparadas.remove(&empresa_id) {
+            println!(
+                "[Shard {}] ABORT empresa {}: descartando datos preparados",
+                self.id, empresa_id
+            );
+        } else {
+            println!(
+                "[Shard {}] ABORT empresa {} pero no estaba en estado PREPARADO",
+                self.id, empresa_id
+            );
+        }
+    }
+}
+
+
 
 
 async fn enviar_linea_cluster(
