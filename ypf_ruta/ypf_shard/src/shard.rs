@@ -1621,7 +1621,7 @@ impl Handler<PrepareEmpresaMsg> for Shard {
 impl Handler<CommitEmpresaMsg> for Shard {
     type Result = ();
 
-    fn handle(&mut self, msg: CommitEmpresaMsg, _ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: CommitEmpresaMsg, ctx: &mut Context<Self>) -> Self::Result {
         let empresa_id = msg.empresa_id;
         
         if let Some(empresa) = self.empresas_preparadas.remove(&empresa_id) {
@@ -1672,6 +1672,25 @@ impl Handler<CommitEmpresaMsg> for Shard {
                 "[Shard {}] Empresa {} COMMITTED y persistida",
                 self.id, empresa_id
             );
+            
+            // Si soy el LÍDER, replicar la INFORMACIÓN de la empresa a mis réplicas
+            if self.leader_id == Some(self.id) {
+                println!(
+                    "[Shard {}] Replicando información de empresa {} a réplicas locales",
+                    self.id, empresa_id
+                );
+                
+                // Construir el mensaje RegistrarEmpresa con la info que ya committeamos
+                let msg_replica = RegistrarEmpresa {
+                    empresa_id: empresa.empresa_id,
+                    nombre: empresa.nombre.clone(),
+                    region_id: empresa.region_id.clone(),
+                    limite_empresa: empresa.limite_empresa,
+                    tarjetas: empresa.tarjetas.clone(),
+                };
+                
+                self.replicar_registro_empresa(ctx, &msg_replica);
+            }
         } else {
             eprintln!(
                 "[Shard {}] COMMIT empresa {} pero no estaba en estado PREPARADO",
