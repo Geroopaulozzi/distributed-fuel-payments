@@ -142,27 +142,6 @@ impl Estacion {
         }
     }
 
-    //================ Autorización local para modo Offline ================
-
-    // Local authorization removed: shard is authoritative when online.
-
-    // fn hosts_para_envio(&mut self) -> Vec<String> {
-    //     if self.shard_hosts.is_empty() {
-    //         return Vec::new();
-    //     }
-    //
-    //     let n = self.shard_hosts.len();
-    //     let start = self.next_shard_idx % n;
-    //     self.next_shard_idx = (self.next_shard_idx + 1) % n;
-    //
-    //     (0..n)
-    //         .map(|i| {
-    //             let idx = (start + i) % n;
-    //             self.shard_hosts[idx].clone()
-    //         })
-    //         .collect()
-    // }
-
     fn enviar_venta_al_shard(&mut self, venta: &Venta, ctx: &mut Context<Self>) {
         // Derivamos la empresa directamente del número de tarjeta combinado
         let empresa_id = venta.tarjeta_id / 1000;

@@ -1,7 +1,7 @@
 {
   "empresa_id": 2,
-  "nombre": "SUR",
-  "region_id": 2,
+  "nombre": "Empresa Dos",
+  "region_id": "SUR",
   "limite_empresa": 8000,
   "tarjetas": [
     {
