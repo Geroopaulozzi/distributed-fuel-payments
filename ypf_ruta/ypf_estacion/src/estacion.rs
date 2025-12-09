@@ -173,22 +173,20 @@ impl Estacion {
                             venta_para_buffer.tarjeta_id,
                             venta_para_buffer.monto
                         );
+                    } else if act.tcp_client.is_none() {
+                        eprintln!(
+                            "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
+                            act.id
+                        );
+                        act.shard_addr = None;
+                        act.marcar_offline_y_buffer(venta_para_buffer.clone());
                     } else {
-                        if act.tcp_client.is_none() {
-                            eprintln!(
-                                "[Estación {}] Error de conexión con shard. Pasando a OFFLINE y bufferizando.",
-                                act.id
-                            );
-                            act.shard_addr = None;
-                            act.marcar_offline_y_buffer(venta_para_buffer.clone());
-                        } else {
-                            println!(
-                                "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
-                                act.id,
-                                venta_para_buffer.tarjeta_id,
-                                venta_para_buffer.monto
-                            );
-                        }
+                        println!(
+                            "[Estación {}] Venta denegada por shard: tarjeta={} monto={}",
+                            act.id,
+                            venta_para_buffer.tarjeta_id,
+                            venta_para_buffer.monto
+                        );
                     }
                 }),
         );
@@ -499,8 +497,7 @@ async fn crear_o_reusar_cliente(
     let addr = match shard_addr {
         Some(a) => a,
         None => {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            return Err(io::Error::other(
                 "No hay líder configurado (shard_addr = None)",
             ))
         }

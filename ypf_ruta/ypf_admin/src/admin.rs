@@ -207,8 +207,7 @@ impl Admin {
             Some(tuple) => tuple,
             None => {
                 return Err(format!(
-                    "ERR_REGION_DESCONOCIDA no hay región {} configurada en Admin",
-                    region_id
+                    "ERR_REGION_DESCONOCIDA no hay región {region_id} configurada en Admin"
                 ));
             }
         };
@@ -219,8 +218,7 @@ impl Admin {
                 region_id, empresa.empresa_id
             );
             return Err(format!(
-                "ERR_SIN_LIDER region {}: reintentar cuando haya líder",
-                region_id
+                "ERR_SIN_LIDER region {region_id}: reintentar cuando haya líder"
             ));
         }
 
@@ -259,8 +257,7 @@ impl Admin {
 
         if shard_ids_hosts.is_empty() {
             eprintln!(
-                "[Admin] No hay ningún líder registrado en ninguna región. No se puede registrar la empresa {}.",
-                empresa_id
+                "[Admin] No hay ningún líder registrado en ninguna región. No se puede registrar la empresa {empresa_id}."
             );
             return Err("ERR_SIN_LIDERES en ningún cluster".to_string());
         }
@@ -380,8 +377,7 @@ impl Admin {
                     Err(_) => {
                         // TIMEOUT -> ABORT
                         eprintln!(
-                            "[Admin] Timeout esperando PREPARE (recibidas {}/{})",
-                            respuestas, total_shards
+                            "[Admin] Timeout esperando PREPARE (recibidas {respuestas}/{total_shards})"
                         );
                         (false, shards_clone, empresa_id)
                     }
@@ -426,7 +422,7 @@ impl Actor for Admin {
         println!("[Admin] Actor iniciado.");
 
         let listen_addr = "127.0.0.1:5000".to_string();
-        println!("[Admin] escuchando TCP en {}", listen_addr);
+        println!("[Admin] escuchando TCP en {listen_addr}");
         spawn_listener(listen_addr, ctx.address().recipient());
 
         Self::spawn_terminal_reader(ctx.address().recipient());
@@ -484,7 +480,7 @@ impl Handler<TcpLine> for Admin {
                 };
 
                 // Enviar el comando a todos los shards registrados
-                let line_to_send = format!("CAMBIAR_LIMITE_EMPRESA {} {}", empresa_id, nuevo_limite);
+                let line_to_send = format!("CAMBIAR_LIMITE_EMPRESA {empresa_id} {nuevo_limite}");
 
                 let shard_ids_hosts: Vec<(RegionId, String)> = self
                     .shards
@@ -524,7 +520,7 @@ impl Handler<TcpLine> for Admin {
                     Err(_) => return Some("ERR invalid nuevo_limite".to_string()),
                 };
 
-                let line_to_send = format!("CAMBIAR_LIMITE_TARJETA {} {}", tarjeta_id, nuevo_limite);
+                let line_to_send = format!("CAMBIAR_LIMITE_TARJETA {tarjeta_id} {nuevo_limite}");
 
                 let shard_ids_hosts: Vec<(RegionId, String)> = self
                     .shards
@@ -555,11 +551,11 @@ impl Handler<TcpLine> for Admin {
                     Err(_) => return Some("ERR invalid empresa_id".to_string()),
                 };
 
-                return self.consultar_saldo(
+                self.consultar_saldo(
                     ctx,
                     "CONSULTAR_SALDO_EMPRESA",
                     empresa_id
-                );
+                )
             }
 
             _ if line.starts_with("CONSULTAR_SALDO_TARJETA ") => {
@@ -570,11 +566,11 @@ impl Handler<TcpLine> for Admin {
                     Err(_) => return Some("ERR invalid tarjeta_id".to_string()),
                 };
 
-                return self.consultar_saldo(
+                self.consultar_saldo(
                     ctx,
                     "CONSULTAR_SALDO_TARJETA",
                     tarjeta_id
-                );
+                )
             } 
 
             _ if line.starts_with("NUEVO_LIDER ") => {
@@ -594,16 +590,14 @@ impl Handler<TcpLine> for Admin {
                     Some((host_opt, conn_opt)) => {
                         let old = host_opt.as_deref().unwrap_or("<sin líder>");
                         println!(
-                            "[Admin] Actualizando líder de región {}: {} -> {}",
-                            region_id, old, addr
+                            "[Admin] Actualizando líder de región {region_id}: {old} -> {addr}"
                         );
                         *host_opt = Some(addr.clone());
                         *conn_opt = None;
                     }
                     None => {
                         println!(
-                            "[Admin] NUEVO_LIDER para región {} que no existía, insertando {}",
-                            region_id, addr
+                            "[Admin] NUEVO_LIDER para región {region_id} que no existía, insertando {addr}"
                         );
                         self.shards.insert(region_id, (Some(addr.clone()), None));
                     }
@@ -613,7 +607,7 @@ impl Handler<TcpLine> for Admin {
             }
 
             _ => {
-                println!("[Admin] Comando TCP desconocido: '{}'", line);
+                println!("[Admin] Comando TCP desconocido: '{line}'");
                 None
             }
         }
