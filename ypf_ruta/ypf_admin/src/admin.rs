@@ -19,11 +19,6 @@ pub struct RegistrarEmpresa {
 }
 
 // =================== JSON =========================
-// #[derive(Deserialize)]
-// struct ShardJson {
-//     id: RegionId,
-//     addr: String,
-// }
 
 #[derive(Deserialize)]
 struct AdminJson {
@@ -43,7 +38,6 @@ struct TarjetaShard {
     saldo_local: u64,
 }
 
-
 #[derive(Deserialize)]
 struct EmpresaJson {
     empresa_id: u64,
@@ -53,6 +47,7 @@ struct EmpresaJson {
     tarjetas: Vec<TarjetaConfig>,
 }
 
+#[allow(dead_code)]
 #[derive(Serialize)]
 struct EmpresaParaShard {
     empresa_id: u64,
@@ -62,7 +57,6 @@ struct EmpresaParaShard {
     tarjetas: Vec<TarjetaShard>,
 }
 
-// Agregar esta estructura después de EmpresaParaShard
 #[derive(Serialize, Clone)]
 struct PrepareEmpresa {
     empresa_id: u64,

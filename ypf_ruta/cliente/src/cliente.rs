@@ -178,7 +178,7 @@ impl Handler<TcpLine> for Cliente {
 
             "ONLINE" => ctx.address().do_send(EstacionesOnline),
 
-            _ => println!("[Cliente] Comando desconocido: {}", line),
+            _ => println!("[Cliente] Comando desconocido: {line}"),
         }
 
         None

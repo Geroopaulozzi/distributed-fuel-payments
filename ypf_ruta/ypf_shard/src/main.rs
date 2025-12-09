@@ -41,7 +41,6 @@ async fn main() {
         .find(|s| s.id == my_id)
         .unwrap_or_else(|| panic!("No hay entrada para id={my_id} en config"));
 
-    // Ojo: clone porque my_info es &ShardConfig
     let my_cluster_id: RegionName = my_info.cluster_id.clone();
 
     // Peers de MI cluster (master + réplicas de mi región)

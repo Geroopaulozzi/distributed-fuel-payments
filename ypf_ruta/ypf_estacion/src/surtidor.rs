@@ -166,13 +166,10 @@ mod tests {
     use super::*;
     use actix::Actor;
     use std::time::Duration;
-
-    // Usamos la Estacion real del mismo crate
     use crate::estacion::Estacion;
 
     #[actix_rt::test]
     async fn surtidor_procesa_cola_y_historial() {
-        // Estación "real", pero no nos importa su lógica, solo que exista
         let estacion_addr = Estacion::new(999, 1000).start();
         let surtidor_addr = Surtidor::new(1, estacion_addr.clone()).start();
 

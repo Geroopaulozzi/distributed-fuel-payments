@@ -11,8 +11,6 @@ use tokio::{
 use tokio::sync::Mutex;
 use ypf_tcp::{TcpClient, TcpLine};
 
-
-
 // ===============================
 //           Tipos
 // ===============================
@@ -20,7 +18,6 @@ use ypf_tcp::{TcpClient, TcpLine};
 pub type TarjetaId = u64;
 pub type EmpresaId = u64;
 pub type ShardId = u64;
-
 pub type RegionName = String;
 
 #[derive(Debug, Clone)]
@@ -49,10 +46,6 @@ struct ShardState {
     #[serde(default)]
     empresas_por_region: HashMap<EmpresaId, RegionName>,
 }
-
-// impl ShardState {
-//     const FILE: &'static str = "data/shard_state.json";
-// }
 
 // ===============================
 //       Mensajes Actix
@@ -167,7 +160,7 @@ pub struct Tarjeta {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct PrepareEmpresa {
+pub struct PrepareEmpresa {
     pub empresa_id: u64,
     pub nombre: String,
     pub region_id: RegionName,
@@ -484,7 +477,7 @@ impl Shard {
     fn enviar_heartbeat_a_peers(&mut self, ctx: &mut Context<Self>) {
         let my_id = self.id;
 
-        // Conjunto de direcciones que corresponden a SHARDS (no estaciones)
+        // Conjunto de direcciones que corresponden a SHARDS
         use std::collections::HashSet;
         let peer_addrs: HashSet<&str> = self.peers.iter().map(|p| p.addr.as_str()).collect();
 
@@ -619,13 +612,12 @@ impl Shard {
     }
 
     fn notificar_nuevo_lider(&mut self, ctx: &mut Context<Self>) {
-        // Mensaje simple: NUEVO_LIDER <shard_id> <ip:puerto_lider>
+        // NUEVO_LIDER <shard_id> <ip:puerto_lider>
         let linea = format!("NUEVO_LIDER {} {}", self.id, self.addr);
 
         let destinos = self.estaciones.clone();
 
         for estacion_addr in destinos {
-            // Reusamos la lógica de conexiones persistentes que ya tenés
             let cliente_existente = self.cluster_conns.remove(&estacion_addr);
 
             ctx.spawn(
@@ -1504,7 +1496,6 @@ impl Handler<Election> for Shard {
                 self.iniciar_eleccion(ctx);
             }
         } else {
-            // msg.from_id > self.id: normalmente no pasa, porque solo mandamos a IDs mayores.
             println!(
                 "[Shard {}] ELECTION desde shard {} (ID mayor), lo ignoro",
                 self.id, msg.from_id
@@ -1647,7 +1638,6 @@ impl Handler<PrepareEmpresaMsg> for Shard {
             self.id, empresa_id
         );
         
-        // Guardar en memoria temporal, NO persistir todavía
         self.empresas_preparadas.insert(empresa_id, empresa);
     }
 }
@@ -1699,7 +1689,6 @@ impl Handler<CommitEmpresaMsg> for Shard {
                 );
             }
             
-            // AHORA SÍ persistir a disco
             self.save_to_disk();
             
             println!(
@@ -1803,8 +1792,6 @@ async fn resolver_master_y_forward(
         .map_err(|e| format!("fallo MasterParaEmpresa: {e}"))?;
 
     let (owner_id, owner_addr) = destino.ok_or_else(|| {
-        // acá antes decía "no hay shard dueño..."
-        // lo cambiamos por algo que después puedas matchear fácil del lado de Estación / admin
         format!("EMPRESA_DESCONOCIDA {}", empresa_id)
     })?;
 

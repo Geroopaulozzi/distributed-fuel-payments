@@ -30,7 +30,7 @@ El sistema utiliza una arquitectura distribuida y escalable basada en la coordin
 
 ### Flujo de Datos Principal (Venta de Combustible)
 
-1.  **Inicio:** El `Cliente` envía un comando `NUEVO_VEHICULO` a la `Estacion` vía TCP.
+1.  **Inicio:** El `Cliente` envía un comando `CARGAR_VEHICULO` a la `Estacion` vía TCP.
 2.  **Validación:** La `Estacion` se comunica con el `Shard` (Master de su región) a través de su `cliente_shard` (`TcpClient`) para validar el límite de la tarjeta.
 3.  **Forwarding (Opcional):** Si la empresa no pertenece a la región del `Shard`, este enruta la solicitud al `Shard Master` correcto (utilizando `masters_por_cluster`).
 4.  **Actualización:** Una vez validada, la `Estacion` envía una confirmación al `Shard` para actualizar el gasto.
@@ -597,3 +597,19 @@ El sistema sigue un modelo **Master-Réplica Asíncrono**, proporcionando **cons
 | `ActualizarLimiteEmpresa`         | `replicar_limite_empresa`   | Réplicas | `CAMBIAR_LIMITE_EMPRESA <emp_id> <nuevo_limite>` |
 | `ActualizarLimiteTarjeta`         | `replicar_limite_tarjeta`   | Réplicas | `CAMBIAR_LIMITE_TARJETA <tar_id> <nuevo_limite>` |
 | `RegistrarEmpresa`                | `replicar_registro_empresa` | Réplicas | JSON original de `RegistrarEmpresa`              |
+
+---
+
+### EJECUCION
+
+Se proporcionan dos scripts para facilitar la ejecucion de todo el programa. run_all.sh y run_shard.rs.
+
+Estando parado en ypf_ruta:
+```bash
+./run_all.sh
+```
+y luego Estando parado en ypf_ruta/ypf_shard/src:
+```bash
+./run_shard.sh
+```
+---

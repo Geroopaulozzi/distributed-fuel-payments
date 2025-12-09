@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::io;
 use std::{fs, path::Path};
 use ypf_tcp::{spawn_listener, TcpClient, TcpLine};
-
 use crate::surtidor::{
     CargaCompleta as SurtCargaCompleta, NuevoVehiculo as SurtNuevoVehiculo, Surtidor, Venta,
 };
@@ -43,8 +42,6 @@ pub struct NuevoVehiculo {
     pub monto: u64,
 }
 
-// Limit update messages removed from Estación: shard is authoritative.
-
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ShardEnLinea;
@@ -60,11 +57,8 @@ pub struct Estacion {
     pub id: EstacionId,
     pub conexion: Conexion,
     pub buffer_offline: Vec<Venta>,
-
     pub surtidores: HashMap<SurtidorId, Addr<Surtidor>>,
-
     pub tcp_client: Option<TcpClient>,
-    // única referencia al shard: el líder actual
     pub shard_addr: Option<String>,
 }
 impl Estacion {
@@ -247,7 +241,6 @@ impl Handler<TcpLine> for Estacion {
 
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
-            // nothing to do; spawn_listener will send default ACK
             return None;
         }
 
@@ -269,7 +262,6 @@ impl Handler<TcpLine> for Estacion {
                     Ok(v) => v,
                     Err(_) => return None,
                 };
-                // Nuevo vehículo: no local limits — always accept the request to start fueling.
                 println!(
                     "[Estación {}] NUEVO_VEHICULO recibido: surtidor {} tarjeta {} monto {}",
                     self.id, surtidor_id, tarjeta_id, monto
@@ -351,8 +343,7 @@ impl Handler<NuevoVehiculo> for Estacion {
     type Result = ();
 
     fn handle(&mut self, msg: NuevoVehiculo, ctx: &mut Context<Self>) {
-        // La estación YA NO verifica si la tarjeta está registrada.
-        // Solo deriva empresa a partir del número de tarjeta combinado.
+        // La estación deriva empresa a partir del número de tarjeta combinado.
         let empresa_id = empresa_de_tarjeta(msg.tarjeta_id);
 
         match self.conexion {
@@ -459,7 +450,6 @@ impl Handler<SurtCargaCompleta> for Estacion {
                 );
             }
             Conexion::Offline => {
-                // When offline, ignore limits and consider the sale performed locally; buffer it for later upload.
                 self.buffer_offline.push(msg.venta.clone());
             }
         }
@@ -527,6 +517,7 @@ async fn crear_o_reusar_cliente(
         }
     }
 }
+
 async fn enviar_update_persistente(
     mut cliente: TcpClient,
     line: String,
@@ -604,8 +595,4 @@ async fn enviar_update_con_cliente(
 // Helpers para desglosar el número combinado
 fn empresa_de_tarjeta(t: TarjetaId) -> EmpresaId {
     t / 1000
-}
-
-fn numero_interno_tarjeta(t: TarjetaId) -> u64 {
-    t % 1000
 }
