@@ -1,3 +1,27 @@
+# Distributed fuel payment system (Rust)
+
+A distributed system for fleet fuel cards, based on a fuel company case study. Gas stations validate each sale against the spending limits of the company that owns the card. The data is sharded by region and replicated, so the system keeps working when nodes fail.
+
+**Course:** Programación Concurrente, FIUBA (University of Buenos Aires), 2025. **Team of 4:** Josefina Marianelli Keichian, Tania Friedenberger, Marcos García Neira, and Gerónimo Paulozzi.
+
+## Highlights
+- **Actor model:** built with Actix, with async networking on Tokio over a custom TCP protocol.
+- **Sharding:** regional shards with master/replica roles. Requests for a company in another region are forwarded to the right master.
+- **Leader election:** the bully algorithm elects a new master when the current one fails.
+- **Offline buffer:** stations keep selling while their shard is unreachable, and sync when it comes back.
+- **Admin process:** registers companies and updates card limits.
+
+## My part
+- Design and process diagrams.
+- Leader election (bully algorithm) and leader notification.
+- Shard replication.
+- Shard–station connections and request redirection between shards.
+- Company registration in the admin process.
+
+---
+
+*Original documentation (Spanish) below.*
+
 ## Trabajo práctico 2 (2C2025)
 
 ## Integrantes del grupo: Mientras (True)
